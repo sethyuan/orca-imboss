@@ -103,7 +103,6 @@ export function AttachMenuButton({
               top: panelStyle.top,
               bottom: panelStyle.bottom,
               left: panelStyle.left,
-              width: panelStyle.width,
               maxHeight: panelStyle.maxHeight,
               right: "auto",
               zIndex: 50,
