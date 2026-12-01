@@ -47,12 +47,14 @@ import {
 } from "../image-gen";
 import { readMcpServers } from "../mcp-store";
 import { alertOneLine } from "./alert-text";
+import { resolveProgressGroup } from "./progress-group";
 import { notifyEmployeesChanged } from "../employee-events";
 import { notifyAlert } from "../notifications";
 import { materializeSessionFile, sessionPathFor } from "./session-files";
 import {
   interruptTurnDiscardingQueue,
   readSessionActivity,
+  readWakeGroup,
   wakeAgent,
 } from "./session-queue";
 import {
@@ -392,7 +394,10 @@ interface MessageBrief {
   kind: MessageKind;
   content: string;
   steps?: MessageStep[];
-  /** Task group the card reports on; forwarded so a later progress update can reuse it. */
+  /**
+   * Task group the card reports on. Forwarded so a reader can tell whose room this
+   * card is on, and keep each group's step list separate (see `progress-group.ts`).
+   */
   groupChatId?: number;
   attachments?: MessageAttachment[];
   /** True attachment count when it exceeds the metadata rows forwarded. */
@@ -986,36 +991,42 @@ function sendMessageTool(env: AgentEnvironment): AnyPiTool {
 }
 
 /**
- * `imb_progress` — assistant-only: post a task-progress card into a chat.
+ * `imb_progress` — assistant-only: post a one-group task-progress card into a chat.
  *
  * Split out of `imb_send_message` so publishing progress has a dedicated,
  * typed tool: the sender is always the assistant (id 0), the card links to the
- * task group it reports on (`groupChatId`, rendered as the card's title link),
- * and it neither notifies anyone, raises an OS notification (progress cards post
- * in bursts and never ring) nor carries attachments. Registered only for
- * the assistant in `createTeamToolDefinitions`; the shared send pipeline keeps
- * its participant check, which the assistant satisfies in every chat it posts
- * to.
+ * task group it reports on (`groupChatId`, rendered as the card's title link and
+ * shown on that group's room screen), and it neither notifies anyone, raises an
+ * OS notification (progress cards post in bursts and never ring) nor carries
+ * attachments. Registered only for the assistant in `createTeamToolDefinitions`;
+ * the shared send pipeline keeps its participant check, which the assistant
+ * satisfies in every chat it posts to.
+ *
+ * The link may be omitted: `resolveProgressGroup` then takes the group whose wake
+ * started this run, which is the group the turn is about (see `progress-group.ts`).
  */
-function progressTool(env: AgentEnvironment): AnyPiTool {
+function progressTool(env: AgentEnvironment, callingChatId: number): AnyPiTool {
   return {
     name: "imb_progress",
     label: "Post progress",
     description:
-      "Post a task-progress card into a chat as the assistant. `chatId` is the chat the card is " +
-      "posted into (the boss's chat) and `groupChatId` is the task group the card reports on — the " +
-      "card links to that group so the boss can open it. `content` is the card title and `steps` is " +
-      "the full, current step list (one step per employee, each carrying that employee's " +
-      "`employeeId`, that employee's `name`, and a `task` — a short phrase saying what that employee " +
-      "is doing on this step, not their role/title; `status` `pending` before work is assigned, " +
-      "`busy` once it is assigned and running, `done` when finished). Always resend the whole list " +
-      "on every update; no participant is notified and the boss gets no OS notification from this " +
-      "tool (progress cards never ring) — post an `imb_send_message` with an `alert` when he really " +
-      "must be interrupted.",
+      "Post one task-progress card for one task group into a chat as the assistant. `chatId` is " +
+      "the chat the card is posted into (the boss's chat); `groupChatId` is the task group the card " +
+      "reports on — it names the room the card is shown in, so it must be the group the steps belong " +
+      "to. Omit it for the group whose message woke you (it defaults to that group); never reuse an " +
+      "earlier card's `groupChatId` for another group's work. When several groups are moving, call " +
+      "this tool once per group — several cards, one per group — instead of one card covering them " +
+      "all. `content` is the card title and `steps` is that group's full, current step list (one step " +
+      "per employee, each carrying that employee's `employeeId`, that employee's `name`, and a " +
+      "`task` — a short phrase saying what that employee is doing on this step, not their " +
+      "role/title; `status` `pending` before work is assigned, `busy` once it is assigned and " +
+      "running, `done` when finished). Always resend the whole list on every update; no participant " +
+      "is notified and the boss gets no OS notification from this tool (progress cards never ring) — " +
+      "post an `imb_send_message` with an `alert` when he really must be interrupted.",
     promptSnippet: "post a progress card",
     parameters: Type.Object({
       chatId: Type.Integer({ minimum: 1 }),
-      groupChatId: Type.Integer({ minimum: 1 }),
+      groupChatId: Type.Optional(Type.Integer({ minimum: 1 })),
       content: Type.String({ minLength: 1, maxLength: 100000 }),
       steps: Type.Array(
         Type.Object({
@@ -1039,15 +1050,21 @@ function progressTool(env: AgentEnvironment): AnyPiTool {
     execute: async (_toolCallId, params) => {
       const input = params as {
         chatId: number;
-        groupChatId: number;
+        groupChatId?: number;
         content: string;
         steps: MessageStep[];
       };
+      const resolved = resolveProgressGroup(
+        input.groupChatId,
+        readWakeGroup(ASSISTANT_ID, callingChatId),
+      );
+      if ("error" in resolved) throw new Error(resolved.error);
+      const groupChatId = resolved.groupChatId;
       // Validate the link and every step employee before anything is written:
       // a dangling id would render as a dead click target the model can no
       // longer repair, so it must be corrected in this call instead.
-      if (!dbChats.getChat(input.groupChatId)) {
-        throw new Error(`Chat ${input.groupChatId} does not exist.`);
+      if (!dbChats.getChat(groupChatId)) {
+        throw new Error(`Chat ${groupChatId} does not exist.`);
       }
       for (const step of input.steps) {
         const employeeId = step.employeeId ?? -1;
@@ -1061,7 +1078,7 @@ function progressTool(env: AgentEnvironment): AnyPiTool {
         kind: "progress",
         content: input.content,
         steps: input.steps,
-        groupChatId: input.groupChatId,
+        groupChatId,
       });
       return toolResult({ id: message.id });
     },
@@ -2041,7 +2058,7 @@ export function createTeamToolDefinitions(
     tools.push(toolsetTool());
     // Progress cards are assistant-only: the tool hardcodes the sender to the
     // assistant and participants have no way to post one (they lack `steps`).
-    tools.push(progressTool(env));
+    tools.push(progressTool(env, chatId));
     // `imb_ask` is assistant-only (it asks the boss); employees exchange
     // questions and answers as plain text messages.
     tools.push(askTool(env));

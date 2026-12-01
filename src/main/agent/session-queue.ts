@@ -182,6 +182,13 @@ interface QueueState {
   abortRequested: boolean;
   /** Set by lifecycle teardown so an in-flight drain stops cleanly. */
   disposed: boolean;
+  /**
+   * Task group whose message woke this session's run (see `DeliverOptions.wakeGroupChatId`).
+   * `undefined` when the run was woken by something that is not a group — the
+   * boss typing in the root chat, a cron tick. Cleared once the queue is empty,
+   * so it never outlives the work it describes.
+   */
+  wakeGroupChatId?: number;
 }
 
 const states = new Map<string, QueueState>();
@@ -200,6 +207,13 @@ function safeSendId(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   if (value.length === 0 || value.length > MAX_SEND_ID_LENGTH) return undefined;
   return /^[A-Za-z0-9_-]+$/.test(value) ? value : undefined;
+}
+
+/** Validate a chat reference (`DeliverOptions.wakeGroupChatId`). */
+function safeChatRef(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? value
+    : undefined;
 }
 
 /** Validate a `messages` row reference (`DeliverOptions.messageId`). */
@@ -253,6 +267,17 @@ export interface DeliverOptions {
    * agent-session composer, which stores nothing.
    */
   messageId?: number;
+  /**
+   * The task group whose message this delivery is about.
+   *
+   * Only `wakeAgent` sets it, and only when it redirects the assistant from a
+   * task group to its root-chat session — the one wake whose target chat cannot
+   * say which group the work belongs to. Two readers depend on it: `imb_progress`
+   * (a card may omit `groupChatId` and mean "the group that woke me") and the
+   * work-status board (only that group counts as the assistant's current work,
+   * see `work-status-runs.ts`).
+   */
+  wakeGroupChatId?: number;
 }
 
 /**
@@ -273,6 +298,11 @@ export async function deliver(
 ): Promise<AgentSessionSendResult> {
   const state = getOrCreateState(employeeId, chatId);
   clearIdleTimer(state);
+  // Recorded before the routing decision: whichever path the text takes, the run
+  // it becomes is about this group. A later wake from another group wins (the run
+  // is doing that group's work from then on).
+  const wakeGroup = safeChatRef(opts?.wakeGroupChatId);
+  if (wakeGroup !== undefined) state.wakeGroupChatId = wakeGroup;
   // Mid-run user message: steer the live Pi run so it is seen at the next turn
   // boundary rather than after the whole run settles. `isStreaming` (not just
   // `busy`) gates this: `busy` also covers the between-turns gap inside one
@@ -537,14 +567,38 @@ export function readRunState(
 export function listRunningSessions(): Array<{
   employeeId: number;
   chatId: number;
+  /** The group this run is about (assistant runs only), see `QueueState`. */
+  wakeGroupChatId: number | null;
 }> {
-  const running: Array<{ employeeId: number; chatId: number }> = [];
+  const running: Array<{
+    employeeId: number;
+    chatId: number;
+    wakeGroupChatId: number | null;
+  }> = [];
   for (const state of states.values()) {
     if (state.disposed) continue;
     if (state.session?.isStreaming !== true) continue;
-    running.push({ employeeId: state.employeeId, chatId: state.chatId });
+    running.push({
+      employeeId: state.employeeId,
+      chatId: state.chatId,
+      wakeGroupChatId: state.wakeGroupChatId ?? null,
+    });
   }
   return running;
+}
+
+/**
+ * The task group whose message woke this session's current run, or `null` when
+ * nothing group-shaped did.
+ *
+ * Side-effect free, like `readSessionActivity`: asking about a session must never
+ * create a queue state (or a Pi session) for it.
+ */
+export function readWakeGroup(
+  employeeId: number,
+  chatId: number,
+): number | null {
+  return states.get(keyFor(employeeId, chatId))?.wakeGroupChatId ?? null;
 }
 
 /**
@@ -653,6 +707,9 @@ export async function wakeAgent(
     if (rootId !== chatId) {
       targetChatId = rootId;
       text = readChatPrompt(chatId);
+      // The redirect is the one wake whose target chat cannot say which group the
+      // work belongs to, so the group rides along (see `DeliverOptions`).
+      opts = { ...opts, wakeGroupChatId: chatId };
     }
   }
   await ensureSessionFile(employeeId, targetChatId);
@@ -1140,7 +1197,9 @@ async function drain(state: QueueState): Promise<void> {
       state.busy = true;
       void drain(state);
     } else {
-      // Fully settled (no queued follow-up): this session stopped working.
+      // Fully settled (no queued follow-up): this session stopped working, and
+      // whatever woke it no longer describes anything.
+      state.wakeGroupChatId = undefined;
       notifyWorkStatusChanged("activity");
       scheduleIdleDispose(state);
     }

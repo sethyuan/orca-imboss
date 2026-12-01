@@ -20,6 +20,10 @@ import {
   listRoomChatCandidates,
   type RoomBubbleRow,
 } from "./db/work-status";
+import {
+  assistantGroupByRoot,
+  type RunningSessionRef,
+} from "./work-status-runs";
 
 /**
  * Snapshot behind the work-status (3D room) view.
@@ -33,20 +37,16 @@ import {
  * actually working in it** (a live agent run). The progress card is no longer a
  * criterion: it still feeds the room's screen, but a card with open steps and no
  * run means "nobody is on this now", which is exactly the board's point. The one
- * addition is the orchestrator: the assistant never runs *inside* a task group,
- * it runs in the root chat that spawned it, so a group whose assistant is
- * streaming counts as working too.
+ * addition is the orchestrator: the assistant never runs *inside* a task group, it
+ * runs in the root chat that spawned it — so the group its run *is about* (the group
+ * whose message woke it) counts as working too. Its orchestration never stands for
+ * that root's other groups: a wake from one group puts that group on the board, not
+ * every sibling (see `work-status-runs.ts`).
  *
  * The candidate selection therefore starts from the live runs: idle groups are
  * never even fetched, so a long history cannot crowd a working group out of the
  * bounded payload (see `listRoomChatCandidates`).
  */
-
-/** One live agent run, as the session queue reports it. */
-export interface RunningSessionRef {
-  employeeId: number;
-  chatId: number;
-}
 
 /**
  * Live streaming sessions, indexed as `chatId → employeeIds`. Read once per
@@ -168,6 +168,9 @@ export function readWorkRooms(
 ): WorkRoomsPayload {
   const progressByGroup = listLatestProgressByGroup();
   const runningByChat = readRunningByChat(running);
+  // Root chat → the group its assistant run is about. Nothing else makes the
+  // assistant's orchestration count as work in a group (see `work-status-runs.ts`).
+  const assistantGroups = assistantGroupByRoot(running);
 
   // A live run can be in a group (an employee) or in a root chat (the assistant).
   const runningChatIds = [...runningByChat.keys()];
@@ -194,7 +197,7 @@ export function readWorkRooms(
     const running = runningByChat.get(chat.chatId);
     const assistantRunning =
       chat.fromChatId !== null &&
-      runningByChat.get(chat.fromChatId)?.has(ASSISTANT_ID) === true;
+      assistantGroups.get(chat.fromChatId) === chat.chatId;
     // Nobody working → not in progress, whatever the card says.
     const anyoneRunning = (running?.size ?? 0) > 0 || assistantRunning;
     if (!anyoneRunning) continue;

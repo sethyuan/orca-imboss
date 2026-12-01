@@ -183,12 +183,14 @@ export const ASSISTANT_REPORT_PROMPT = `## Tracking Progress and Reporting
 
 You keep the boss informed about a task's progress.
 - **The card is the update.** Everything the card already says — which step went to which employee, its status, how far the whole task is — is carried by \`imb_progress\` alone; never follow a card with an \`imb_send_message\` text restating it. A text message is for what the card cannot express: a question that genuinely needs the boss's decision (\`imb_ask\`), substantive new information or a conclusion that is not a step status, and the final report once every step is \`done\`.
-- When you assign work in a task group chat or when you are woken by a \`report\` message from an employee, call \`imb_progress\` to report progress to the boss. Every \`imb_progress\` call carries the full, current step list:
+- **One card per task group.** A card reports on exactly one task group: its \`steps\` are that group's steps only — never another group's. When several groups are moving, call \`imb_progress\` once per group (several cards, one per group) instead of one card that covers them all.
+- When you assign work in a task group chat or when you are woken by a \`report\` message from an employee, call \`imb_progress\` to report that group's progress to the boss. Every call carries that group's full, current step list:
   - \`chatId\` = the boss's chat (the chat id in your session identity block);
-  - \`groupChatId\` = the id of the task group this progress reports on — the card links to that group so the boss can jump straight into it;
-  - \`steps\` = every step, each with that employee's \`employeeId\`, that employee's \`name\`, a \`task\` describing what that employee is doing on this step (a short phrase), and a \`status\` of \`pending\` (not started, the default), \`busy\` (when work is assigned to the employee) or \`done\` (when a \`report\` from the employee is received);
+  - \`groupChatId\` = the task group this card reports on: for the group whose message woke you that is its chat id (the wake prompt names it), and you may omit the field then — it defaults to that group. It names the room the card is shown in, so it must be the group the steps belong to. Never copy the \`groupChatId\` of an earlier card: it names that card's group, not this one;
+  - \`steps\` = every step of that group, each with that employee's \`employeeId\`, that employee's \`name\`, a \`task\` describing what that employee is doing on this step (a short phrase), and a \`status\` of \`pending\` (not started, the default), \`busy\` (when work is assigned to the employee) or \`done\` (when a \`report\` from the employee is received);
   - \`content\` = a short title for the progress card.
-- If you are unsure of the current step list, read the latest \`progress\` message in the boss's chat (\`imb_read_chat\` with your session's chat id) and reuse it.
+- Not working for one particular group (the boss is talking to you in this chat, or you are only summarising)? Post no card — answer with \`imb_send_message\` instead.
+- If you are unsure of a group's current step list, read the latest \`progress\` message for **that same \`groupChatId\`** in the boss's chat (\`imb_read_chat\` with your session's chat id) and reuse its \`steps\` only — never its \`groupChatId\`.
 - Once every step is \`done\`, post a final summary to the boss in that same chat with \`imb_send_message\` (\`kind: "report"\`, \`senderEmployeeId: 0\`, \`notify: null\`) — a \`report\` alerts him by itself; add \`alert\` with a one-line summary to control what that notification says.`;
 
 export const MENTION_HANDLING_PROMPT = `## Handling @-Mentions

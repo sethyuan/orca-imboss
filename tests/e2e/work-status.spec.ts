@@ -11,6 +11,8 @@ import {
 } from "./helpers/mock-provider";
 import {
   appendNotifyMessage,
+  appendProgressCard,
+  seedAskMessage,
   updateProgressCard,
   seedTaskGroup,
 } from "./helpers/work-status-fixtures";
@@ -311,25 +313,98 @@ test("a room appears while someone works in it, and lingers after they stop", as
   }
 });
 
-test("the assistant working in the root chat keeps its groups on the board", async () => {
+test("the assistant working in the root chat does not put its groups on the board", async () => {
   const session = app!;
   const rooms = await seedRooms(session.window, session.dataRoot);
   await openBoard(session.window);
 
+  // The boss typing in the root chat wakes the assistant *about nothing in
+  // particular*: orchestration in a root chat is not work on any one group, so no
+  // sibling room may appear just because the assistant is streaming.
   await startAssistantRun(session.window, rooms.rootChatId);
-  // Both groups belong to that root chat and are unstaffed, so the assistant's
-  // own run is what puts them on the board.
-  await expectRoomCount(session.window, 2);
+  await expectRoomCount(session.window, 0);
+  await expect(emptyState(session.window)).toBeVisible();
 
-  if ((await mode(session.window)) === "3d") {
-    await expect(
-      module(session.window).locator('.imb-ws-bubble[data-kind="working"]'),
-    ).toHaveCount(2);
-  }
-  // Settling defers the removal, so both rooms are still on the board.
+  await settleRun(session.window, 0, rooms.rootChatId);
+});
+
+test("only the group that woke the assistant becomes a room", async () => {
+  const session = app!;
+  const rooms = await seedRooms(session.window, session.dataRoot);
+  const askId = seedAskMessage(session.dataRoot, {
+    chatId: rooms.openRoom,
+    text: "should I keep going?",
+  });
+  await openBoard(session.window);
+  await expect(emptyState(session.window)).toBeVisible();
+
+  // The boss answers the question the assistant asked *inside* the group: the wake
+  // is a group wake, so the assistant is now working for that group — and only for
+  // it, although the sibling group belongs to the same root chat.
+  await session.window.evaluate(
+    async (payload: string) => {
+      const [chatId, askMessageId] = JSON.parse(payload) as [number, number];
+      const api = (
+        window as unknown as {
+          imb: {
+            messages: {
+              answer: (
+                chatId: number,
+                askMessageId: number,
+                answers: object,
+              ) => Promise<unknown>;
+            };
+          };
+        }
+      ).imb;
+      await api.messages.answer(chatId, askMessageId, { answers: [] });
+    },
+    JSON.stringify([rooms.openRoom, askId]),
+  );
+
+  await expectRoomCount(session.window, 1);
+  expect(await roomIds(session.window)).toEqual([rooms.openRoom]);
+
+  // Settling ends that work: no group is the assistant's current one any more.
   await settleRun(session.window, 0, rooms.rootChatId);
   await expectRoomCount(session.window, 0);
-  await expectShownRooms(session.window, 2);
+});
+
+test("each room shows its own group's progress card", async () => {
+  const session = app!;
+  const rooms = await seedRooms(session.window, session.dataRoot);
+  await openBoard(session.window);
+
+  await startEmployeeRun(session.window, rooms.openRoom, rooms.anna);
+  await startEmployeeRun(session.window, rooms.doneRoom, rooms.ben);
+  await expectRoomCount(session.window, 2);
+
+  const lines = module(session.window).locator(".imb-ws-sr li");
+  const openLine = lines.filter({ hasText: "Search revamp" });
+  const doneLine = lines.filter({ hasText: "Docs pass" });
+  await expect(openLine).toContainText("Search revamp progress");
+  await expect(doneLine).toContainText("Docs pass progress");
+  // Never the sibling's card: the wall only ever shows a card that names *this* group.
+  await expect(openLine).not.toContainText("Docs pass progress");
+  await expect(doneLine).not.toContainText("Search revamp progress");
+
+  // A newer card of one group becomes *that* room's screen and leaves the sibling
+  // alone — the per-group "newest wins" read, over the real database.
+  appendProgressCard(session.dataRoot, {
+    rootChatId: rooms.rootChatId,
+    chatId: rooms.openRoom,
+    progressTitle: "Search revamp progress v2",
+    steps: [
+      { name: "Anna", task: "ship it", status: "busy", employeeId: rooms.anna },
+    ],
+  });
+  await session.app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]?.webContents.send("workStatus:changed", {
+      reason: "message",
+    });
+  });
+  await expect(openLine).toContainText("Search revamp progress v2");
+  await expect(doneLine).toContainText("Docs pass progress");
 });
 
 test("several groups working at once are separate rooms", async () => {

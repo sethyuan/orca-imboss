@@ -97,6 +97,80 @@ export function appendNotifyMessage(
 }
 
 /**
+ * Post one more progress card for an existing task group (the "a group's work
+ * moved while the board is open" case).
+ *
+ * A group's room shows its **newest** card, so this is also how a test proves that
+ * a newer card of one group neither wins in a sibling's room nor takes the sibling's
+ * place.
+ */
+export function appendProgressCard(
+  dataRoot: string,
+  input: {
+    rootChatId: number;
+    chatId: number;
+    progressTitle: string;
+    steps: SeedStep[];
+  },
+): number {
+  const db = new Database(join(dataRoot, "db", "imboss.db"));
+  try {
+    const createdAt = nowSeconds();
+    const result = db
+      .prepare(
+        "INSERT INTO messages (chat_id, sender_employee_id, kind, content, steps, created_at) " +
+          "VALUES (?, 0, 'progress', ?, ?, ?)",
+      )
+      .run(
+        input.rootChatId,
+        input.progressTitle,
+        JSON.stringify({ chatId: input.chatId, steps: input.steps }),
+        createdAt,
+      );
+    db.prepare("UPDATE chats SET last_message_at = ? WHERE id = ?").run(
+      createdAt,
+      input.chatId,
+    );
+    return Number(result.lastInsertRowid);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Seed the question card the assistant asked **inside a task group**, so its answer
+ * is what wakes the assistant from that group.
+ *
+ * This is the one fixture that reaches the app's real wake path: `messages:answer`
+ * resolves the ask's sender (the assistant, id 0) and wakes it with `wakeAgent`,
+ * which redirects a task group wake to the root chat and records the group. Nothing
+ * else in the test suite can produce a group wake — only an agent tool call can.
+ */
+export function seedAskMessage(
+  dataRoot: string,
+  input: { chatId: number; text: string },
+): number {
+  const db = new Database(join(dataRoot, "db", "imboss.db"));
+  try {
+    const result = db
+      .prepare(
+        "INSERT INTO messages (chat_id, sender_employee_id, kind, content, created_at) " +
+          "VALUES (?, 0, 'ask', ?, ?)",
+      )
+      .run(
+        input.chatId,
+        JSON.stringify({
+          questions: [{ id: "q1", text: input.text, type: "free" }],
+        }),
+        nowSeconds(),
+      );
+    return Number(result.lastInsertRowid);
+  } finally {
+    db.close();
+  }
+}
+
+/**
  * Repoint a task group's newest progress card at a new set of steps and wake the
  * board (the "the card changed while the screen is on the wall" case).
  */
