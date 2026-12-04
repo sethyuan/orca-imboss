@@ -12,10 +12,10 @@ import { Textarea } from "../../../textarea";
 import {
   defaultModelSelectNote,
   defaultThinkingSelectNote,
-  modelRef,
   thinkingLevelsFor,
   thinkingSelectOptions,
 } from "../../../../thinking-options";
+import { modelSelectOptions } from "../../../../model-options";
 
 export interface EmployeeRecruitModalProps {
   open: boolean;
@@ -166,18 +166,15 @@ export function EmployeeRecruitModal({
       <Field label={t("Model")}>
         <Select
           value={modelId}
-          options={[
-            {
-              value: "",
-              label: t("Default"),
-              note: defaultModelSelectNote(defaultModel, models),
-            },
-            ...models.map((model) => ({
-              value: modelRef(model),
-              label: modelRef(model),
-            })),
-          ]}
+          options={modelSelectOptions(models, {
+            value: "",
+            label: t("Default"),
+            note: defaultModelSelectNote(defaultModel, models),
+          })}
           onChange={setModelId}
+          searchable
+          searchPlaceholder={t("Search models")}
+          emptyMessage={t("No models found")}
         />
       </Field>
       <Field

@@ -7,10 +7,7 @@ import {
 import { t } from "@shared/l10n";
 import type { ModelOption } from "@shared/types";
 import type { SelectOption } from "./components/select";
-
-export function modelRef(model: ModelOption): string {
-  return `${model.provider}/${model.id}`;
-}
+import { modelRef } from "./model-options";
 
 /**
  * Gloss beside an employee's "Default" model choice. Names the app default

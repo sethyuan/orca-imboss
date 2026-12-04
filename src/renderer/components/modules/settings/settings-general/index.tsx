@@ -17,8 +17,8 @@ import { IconPlus, IconTrash } from "../../../icons";
 import { Input } from "../../../input";
 import { Select } from "../../../select";
 import { ShortcutInput, shortcutRejectMessage } from "../../../shortcut-input";
+import { modelSelectOptions } from "../../../../model-options";
 import {
-  modelRef,
   thinkingLevelsFor,
   thinkingSelectOptions,
 } from "../../../../thinking-options";
@@ -200,14 +200,14 @@ export function SettingsGeneral(): React.JSX.Element {
         >
           <Select
             value={defaultModel}
-            options={[
-              { value: "", label: t("None") },
-              ...models.map((model) => ({
-                value: modelRef(model),
-                label: modelRef(model),
-              })),
-            ]}
+            options={modelSelectOptions(models, {
+              value: "",
+              label: t("None"),
+            })}
             onChange={changeDefaultModel}
+            searchable
+            searchPlaceholder={t("Search models")}
+            emptyMessage={t("No models found")}
           />
         </Field>
 
@@ -219,14 +219,14 @@ export function SettingsGeneral(): React.JSX.Element {
         >
           <Select
             value={imageModel}
-            options={[
-              { value: "", label: t("None") },
-              ...models.map((model) => ({
-                value: modelRef(model),
-                label: modelRef(model),
-              })),
-            ]}
+            options={modelSelectOptions(models, {
+              value: "",
+              label: t("None"),
+            })}
             onChange={changeImageModel}
+            searchable
+            searchPlaceholder={t("Search models")}
+            emptyMessage={t("No models found")}
           />
         </Field>
 
