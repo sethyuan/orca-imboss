@@ -3,7 +3,7 @@ import { READ_CHAT_PROMPT } from "@shared/constants/prompts";
 import { app, dialog } from "electron";
 import { materializeBuiltinSkills } from "./agent/builtin-skills";
 import { setRemoteMode } from "./app-mode";
-import { refreshModelStore } from "./agent/model-runtime";
+import { getModelRuntime, refreshModelStore } from "./agent/model-runtime";
 import { cancelRunRecovery, initRunRecovery } from "./agent/run-recovery";
 import { pruneEmptyChatSessionDirsOnStartup } from "./agent/session-files";
 import {
@@ -159,6 +159,18 @@ app.on("before-quit", () => {
   stopAllMiniAppServers();
   void disposeAll();
   void shutdownIntegrations();
+  // A token refresh that started just before quitting only lands if its write
+  // finishes; the SDK's own exit path (`AgentSessionRuntime.dispose`) does not
+  // run here, because this host creates sessions with `createAgentSession`.
+  // Best-effort: it must neither delay nor block the quit.
+  void getModelRuntime()
+    .then((runtime) => runtime.settleCredentialWrites())
+    .catch((err: unknown) => {
+      console.warn(
+        "[model-runtime] failed to settle credential writes:",
+        err instanceof Error ? err.message : err,
+      );
+    });
 });
 
 // macOS: clicking the Dock icon (or being reactivated) must bring a hidden
