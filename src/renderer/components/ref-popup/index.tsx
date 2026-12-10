@@ -1,17 +1,19 @@
 import { t } from "@shared/l10n";
 import { useEffect, useRef } from "react";
 import { cls } from "reactutils";
-import { ChatAvatar } from "../../../../chat-avatar";
-import { EmployeeAvatar } from "../../../../employee-avatar";
-import { displayTitle } from "../../relative-time";
+import { Avatar } from "../avatar";
+import { ChatAvatar } from "../chat-avatar";
+import { EmployeeAvatar } from "../employee-avatar";
+import { displayTitle } from "../modules/chat/relative-time";
 import "./index.css";
 
 /**
  * One candidate of the composer's reference popups.
  *
- * Both triggers share this shape on purpose: `@` offers employees, `#` offers
- * the task groups this conversation created, and the popup's look, filtering
- * feedback and keyboard contract must not drift between them.
+ * All three triggers share this shape on purpose: `@` offers employees, `#`
+ * offers the task groups this conversation created and `/` offers the boss's
+ * prompt templates; the popup's look, filtering feedback and keyboard contract
+ * must not drift between them.
  */
 export type RefCandidate =
   | {
@@ -34,10 +36,18 @@ export type RefCandidate =
       participants: readonly number[];
       /** The chat that spawned this group; never `null` for a task group. */
       fromChatId: number;
+    }
+  | {
+      kind: "prompt";
+      /** The prompt's file stem. Shown as-is: the `/` is the trigger, not the name. */
+      name: string;
+      description: string;
+      /** The body, carried here so picking one needs no second read. */
+      content: string;
     };
 
 /** Which trigger opened the popup; `null` closes it. */
-export type RefTrigger = "@" | "#";
+export type RefTrigger = "@" | "#" | "/";
 
 export interface RefPopupProps {
   trigger: RefTrigger | null;
@@ -56,7 +66,15 @@ export interface RefPopupProps {
 /** The label a candidate is drawn with (employees may have no name). */
 function candidateName(candidate: RefCandidate): string {
   if (candidate.kind === "taskChat") return displayTitle(candidate.title);
+  if (candidate.kind === "prompt") return candidate.name;
   return candidate.name || candidate.role || `#${candidate.id}`;
+}
+
+/** Stable React key of a candidate (prompts are keyed by name). */
+function candidateKey(candidate: RefCandidate): string {
+  return candidate.kind === "prompt"
+    ? `prompt:${candidate.name}`
+    : `${candidate.kind}:${candidate.id}`;
 }
 
 /**
@@ -96,7 +114,9 @@ export function RefPopup({
         <div className="imb-ref-empty">
           {trigger === "@"
             ? t("No employees found")
-            : t("No task groups found")}
+            : trigger === "/"
+              ? t("No custom prompts found")
+              : t("No task groups found")}
         </div>
       </div>
     );
@@ -110,7 +130,7 @@ export function RefPopup({
 
         return (
           <button
-            key={`${candidate.kind}:${candidate.id}`}
+            key={candidateKey(candidate)}
             type="button"
             className={cls("imb-ref-item", isSelected && "imb-is-selected")}
             role="option"
@@ -122,22 +142,33 @@ export function RefPopup({
             <div className="imb-ref-avatar">
               {candidate.kind === "employee" ? (
                 <EmployeeAvatar employeeId={candidate.id} size={28} />
-              ) : (
+              ) : candidate.kind === "taskChat" ? (
                 <ChatAvatar
                   participants={candidate.participants}
                   fromChatId={candidate.fromChatId}
                   size={28}
                 />
+              ) : (
+                <Avatar letter={candidate.name.slice(0, 1)} size={28} alt />
               )}
             </div>
             <div className="imb-ref-info">
               <span className="imb-ref-name">{name}</span>
               {/* `#` rows need no second line: the group avatar and the title
-                  already say everything the popup can. */}
-              {candidate.kind === "employee" &&
-              candidate.role.length > 0 &&
-              candidate.role !== name ? (
-                <span className="imb-ref-detail">{candidate.role}</span>
+                  already say everything the popup can. `@` and `/` rows carry
+                  the role / description instead. */}
+              {(candidate.kind === "employee" &&
+                candidate.role.length > 0 &&
+                candidate.role !== name) ||
+              (candidate.kind === "prompt" &&
+                candidate.description.length > 0) ? (
+                <span className="imb-ref-detail">
+                  {candidate.kind === "prompt"
+                    ? candidate.description
+                    : candidate.kind === "employee"
+                      ? candidate.role
+                      : null}
+                </span>
               ) : null}
             </div>
           </button>

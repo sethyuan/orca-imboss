@@ -27,13 +27,23 @@ import {
 } from "../composer-card";
 import { PendingComments } from "../pending-comments";
 import { displayTitle } from "../relative-time";
-import { RefPopup, type RefCandidate, type RefTrigger } from "./ref-popup";
+import {
+  RefPopup,
+  type RefCandidate,
+  type RefTrigger,
+} from "../../../ref-popup";
+import { usePromptPicker } from "../../../../hooks/use-prompt-picker";
 
 /**
- * The reference triggers, in match order. Both are only recognised at the start
- * of the line or after whitespace (see `TRIGGER_PATTERNS`), so a `@` inside an
- * email address or a `#` inside a tag never opens a popup.
+ * The chat-only reference triggers (`@` employees, `#` task groups), in match
+ * order. Both are only recognised at the start of the line or after whitespace
+ * (see `TRIGGER_PATTERNS`), so a `@` inside an email address or a `#` inside a
+ * tag never opens a popup.
+ *
+ * `/` (custom prompts) is not here: it belongs to both composers and lives in
+ * `usePromptPicker`.
  */
+type MentionTrigger = Exclude<RefTrigger, "/">;
 /**
  * How long a post-send notice stays. Long enough to be read after the message
  * lands, short enough that it is gone before the boss types the next one (a line
@@ -41,13 +51,13 @@ import { RefPopup, type RefCandidate, type RefTrigger } from "./ref-popup";
  */
 const NOTICE_MS = 6000;
 
-const REF_TRIGGERS: readonly RefTrigger[] = ["@", "#"];
+const REF_TRIGGERS: readonly MentionTrigger[] = ["@", "#"];
 
 /**
  * `<trigger>query-to-the-caret`, anchored at the caret. The query class excludes
  * whitespace and the trigger itself, so the whole reference stays one token.
  */
-const TRIGGER_PATTERNS: Record<RefTrigger, RegExp> = {
+const TRIGGER_PATTERNS: Record<MentionTrigger, RegExp> = {
   "@": /(?:^|\s)@([^\s@]*)$/,
   "#": /(?:^|\s)#([^\s#]*)$/,
 };
@@ -215,12 +225,17 @@ export function ChatInputBar({
   // Reference popups: one state says which trigger is live, so `@` and `#`
   // can never both be open (a single overlay slot, and `ArrowDown` must move
   // exactly one list).
-  const [refTrigger, setRefTrigger] = useState<RefTrigger | null>(null);
+  const [refTrigger, setRefTrigger] = useState<MentionTrigger | null>(null);
   const [refQuery, setRefQuery] = useState("");
   const [refIndex, setRefIndex] = useState(0);
   // Caret span of the typed trigger token (from the `@`/`#` up to the caret),
   // replaced as a whole when a candidate is picked.
   const [refCaret, setRefCaret] = useState({ start: 0, end: 0 });
+
+  // `/` custom prompts: shared with the employee-session composer, so the two
+  // composers cannot drift (see `usePromptPicker`). Only one popup can be open
+  // — a `@` / `#` token and a leading `/` cannot match the same caret.
+  const promptPicker = usePromptPicker(cardRef);
 
   const allEmployees = snap.data.employees.items;
 
@@ -458,7 +473,7 @@ export function ChatInputBar({
   const onKeyDown = (
     event: React.KeyboardEvent<HTMLTextAreaElement>,
   ): boolean => {
-    if (refTrigger === null) return false;
+    if (refTrigger === null) return promptPicker.onKeyDown(event);
     if (event.key === "Escape") {
       event.preventDefault();
       setRefTrigger(null);
@@ -485,12 +500,17 @@ export function ChatInputBar({
   };
 
   /**
-   * Open / close the reference popup for the token the caret sits in. `@` is
+   * Open / close the mention popup for the token the caret sits in. `@` is
    * tried before `#`; only one of them can match a given caret position because
    * the trigger characters differ.
    */
   const checkRefTrigger = (val: string, cursor: number): void => {
-    if (!mentions) return;
+    // A direct chat has no mention semantics: `@` / `#` stay plain text there
+    // (the `/` prompt list lives in `usePromptPicker` and is offered anyway).
+    if (!mentions) {
+      setRefTrigger(null);
+      return;
+    }
     const before = val.slice(0, cursor);
     for (const trigger of REF_TRIGGERS) {
       const match = TRIGGER_PATTERNS[trigger].exec(before);
@@ -509,11 +529,11 @@ export function ChatInputBar({
   };
 
   const onCaretMove = (): void => {
-    if (!mentions) return;
     const textarea = cardRef.current?.textarea() ?? null;
     if (textarea) {
       checkRefTrigger(textarea.value, textarea.selectionStart ?? 0);
     }
+    promptPicker.onCaretMove();
   };
 
   /**
@@ -527,6 +547,7 @@ export function ChatInputBar({
    * the text already continues with whitespace there.
    */
   const insertRef = (candidate: RefCandidate): void => {
+    if (candidate.kind === "prompt") return;
     const card = cardRef.current;
     // The textarea is uncontrolled: the DOM owns the live value, so rebuild the
     // text from it rather than from the (possibly one frame stale) snapshot.
@@ -588,9 +609,9 @@ export function ChatInputBar({
       placeholder={
         mentions
           ? t(
-              "Shift+Enter for new line. Type @ to mention an employee, # to reference a task chat",
+              "Shift+Enter for new line. Type @ to mention an employee, # to reference a task chat, / for a custom prompt",
             )
-          : t("What are your instructions?")
+          : t("What are your instructions? Type / for a custom prompt")
       }
       actionLabel={t("Send")}
       disabled={disabled}
@@ -609,20 +630,34 @@ export function ChatInputBar({
           />
         ),
       }}
+      // One overlay slot for all three triggers. `@` / `#` (mention popup) win
+      // when open; otherwise the `/` prompt list may be showing — including in a
+      // direct chat, where `mentions` is off.
       overlay={
-        mentions ? (
-          <RefPopup
-            trigger={refTrigger}
-            candidates={candidates}
-            selectedIndex={refIndex}
-            onSelect={insertRef}
-            onHoverIndex={setRefIndex}
-            loading={refTrigger === "#" && taskChatsLoading}
-          />
-        ) : null
+        <RefPopup
+          trigger={refTrigger ?? promptPicker.trigger}
+          candidates={
+            refTrigger !== null ? candidates : promptPicker.candidates
+          }
+          selectedIndex={refTrigger !== null ? refIndex : promptPicker.index}
+          onSelect={(candidate) =>
+            refTrigger !== null
+              ? insertRef(candidate)
+              : promptPicker.insert(candidate)
+          }
+          onHoverIndex={
+            refTrigger !== null ? setRefIndex : promptPicker.setIndex
+          }
+          loading={
+            (refTrigger === "#" && taskChatsLoading) || promptPicker.loading
+          }
+        />
       }
       onKeyDown={onKeyDown}
-      onTextChanged={(value, caret) => checkRefTrigger(value, caret)}
+      onTextChanged={(value, caret) => {
+        checkRefTrigger(value, caret);
+        promptPicker.onTextChanged(value, caret);
+      }}
       onCaretMove={onCaretMove}
     />
   );
@@ -634,6 +669,7 @@ export function ChatInputBar({
  * why the trigger character is not part of it).
  */
 function refTagName(candidate: RefCandidate): string {
+  if (candidate.kind === "prompt") return candidate.name;
   const raw =
     candidate.kind === "employee"
       ? candidate.name || candidate.role || String(candidate.id)

@@ -11,6 +11,7 @@ import { SettingsIntegrations } from "../settings-integrations";
 import { SettingsMcp } from "../settings-mcp";
 import { SettingsNetwork } from "../settings-network";
 import { SettingsProjects } from "../settings-projects";
+import { SettingsPrompts } from "../settings-prompts";
 import { SettingsProviders } from "../settings-providers";
 import { SettingsSkills } from "../settings-skills";
 import { SettingsTheme } from "../settings-theme";
@@ -41,6 +42,11 @@ const SECTIONS: Array<{
     id: "skills",
     labelKey: "Skills",
     descKey: "Import and manage agent skills",
+  },
+  {
+    id: "prompts",
+    labelKey: "Custom prompts",
+    descKey: "Reusable messages you pick with / in a composer",
   },
   {
     id: "integrations",
@@ -90,6 +96,8 @@ export function SettingsModule(): React.JSX.Element {
       <SettingsMcp />
     ) : settingsSection === "skills" ? (
       <SettingsSkills />
+    ) : settingsSection === "prompts" ? (
+      <SettingsPrompts />
     ) : settingsSection === "integrations" ? (
       <SettingsIntegrations />
     ) : settingsSection === "network" ? (

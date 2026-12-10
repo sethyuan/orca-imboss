@@ -2,6 +2,7 @@ import { ASSISTANT_ID } from "@shared/constants/employees";
 import { MAX_TAGS_PER_CHAT, normalizeTag } from "@shared/constants/tags";
 import type { ChatParticipantUpdate } from "@shared/types";
 import { deliver, disposeForChat } from "../agent/session-queue";
+import { expandLeadingPromptCommand } from "../agent/prompts";
 import { removeChatSessionDir } from "../agent/session-files";
 import { deletePastedFilesForChat } from "../attachments";
 import { integrationManager } from "../integrations";
@@ -271,7 +272,12 @@ export function registerChatHandlers(bind: Binder): void {
       sendId: unknown,
     ) => {
       const safeChatId = assertInteger(chatId, "chat id");
-      const safeContent = assertString(content, "content");
+      // A typed `/name …` becomes the prompt's body here, before anything is
+      // stored: Pi would otherwise expand it and swallow the blocks this path
+      // appends after the text (see `agent/prompts.ts`).
+      const safeContent = expandLeadingPromptCommand(
+        assertString(content, "content"),
+      );
       const safeAttachments = validateAttachmentsPayload(attachments);
       // Shape-only validation; `appendMessage` re-checks with the target-is-in-
       // this-chat rule (the only place that knows the chat to check against).
@@ -344,8 +350,10 @@ export function registerChatHandlers(bind: Binder): void {
         agentPrompt(withComments(safeContent, safeComments), safeAttachments),
         {
           mode: "steer",
-          // The interjection is displayed (and handed back on withdrawal) as what
-          // the boss typed, never as the composed prompt.
+          // The interjection is displayed (and handed back on withdrawal) as the
+          // message text, never as the composed prompt. A typed `/name` was
+          // already replaced by its body above, so handing that back is exactly
+          // what the transcript shows.
           displayText: safeContent,
           // Withdrawing this send must also drop the message it stored: the text
           // would never reach the model.

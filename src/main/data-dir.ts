@@ -55,6 +55,15 @@ export function getBuiltinSkillsDir(): string {
   return join(getAgentRoot(), "builtin-skills");
 }
 
+/**
+ * The boss's prompt templates (`prompts/<name>.md`). The Pi SDK discovers this
+ * exact folder as `<agent-dir>/prompts` and turns each file into a `/name`
+ * command; the app reads and writes the same files through `agent/prompts.ts`.
+ */
+export function getAgentPromptsDir(): string {
+  return join(getAgentRoot(), "prompts");
+}
+
 /** Directory where Pi session files will live once runtime wiring lands. */
 export function getAgentSessionsDir(): string {
   return join(getAgentRoot(), "sessions");
@@ -138,6 +147,7 @@ export function ensureDataDir(): void {
     getAgentRoot(),
     getAgentSkillsDir(),
     getBuiltinSkillsDir(),
+    getAgentPromptsDir(),
     getAgentSessionsDir(),
     getWorkDir(),
     getMiniAppsDir(),

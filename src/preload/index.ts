@@ -1,5 +1,8 @@
 import { DEFAULT_LOCALE } from "@shared/constants/locales";
 import type {
+  AgentPrompt,
+  AgentPromptInput,
+  AgentPromptPatch,
   AgentSessionRunState,
   AgentSessionSendResult,
   AgentSessionSteerRevokeResult,
@@ -761,6 +764,17 @@ const api = {
     /** Delete a server; the result reports the employees it was unlinked from. */
     remove: (name: string) =>
       ipcRenderer.invoke("mcp:delete", name) as Promise<CapabilityUnlinkResult>,
+  },
+
+  prompts: {
+    list: () => ipcRenderer.invoke("prompts:list") as Promise<AgentPrompt[]>,
+    create: (input: AgentPromptInput) =>
+      ipcRenderer.invoke("prompts:create", input) as Promise<AgentPrompt>,
+    /** Rewrite one prompt; the name is the file, so it never changes. */
+    update: (name: string, patch: AgentPromptPatch) =>
+      ipcRenderer.invoke("prompts:update", name, patch) as Promise<AgentPrompt>,
+    remove: (name: string) =>
+      ipcRenderer.invoke("prompts:remove", name) as Promise<boolean>,
   },
 
   skills: {

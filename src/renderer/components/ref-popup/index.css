@@ -1,6 +1,7 @@
 /*
- * Composer reference popup (`@` employees / `#` task groups): a floating
- * candidate list above the textarea, anchored to the composer's top-left.
+ * Composer reference popup (`@` employees / `#` task groups / `/` prompts): a
+ * floating candidate list above the textarea, anchored to the composer's
+ * top-left.
  */
 .imb-ref-popup {
   position: absolute;

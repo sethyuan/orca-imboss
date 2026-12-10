@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import {
+  getAgentPromptsDir,
   getAgentSkillsDir,
   getAgentsSkillsDir,
   getBuiltinSkillsDir,
@@ -42,6 +43,7 @@ const SKILL_FILE = "SKILL.md";
 export const BUILTIN_SKILL_NAMES = [
   "mcp-management",
   "skills-management",
+  "prompt-management",
   "mini-app-development",
 ] as const;
 
@@ -60,6 +62,10 @@ const MCP_MANAGEMENT_DESCRIPTION =
 const SKILLS_MANAGEMENT_DESCRIPTION =
   "View, add, edit, or delete this app's user-installed Skills. " +
   "Use when the boss asks to manage, inspect, add, change, or remove skills.";
+
+const PROMPT_MANAGEMENT_DESCRIPTION =
+  "View, add, edit, or delete this app's custom prompts (the `/name` templates). " +
+  "Use when the boss asks to manage, inspect, add, change, or remove prompts.";
 
 const MINI_APP_DEVELOPMENT_DESCRIPTION =
   "Build, copy, or debug this app's Mini Apps (local web apps shown in the " +
@@ -213,9 +219,89 @@ The app also ships built-in skills under:
 
     ${builtinDir}
 
-Those (currently mcp-management, skills-management and mini-app-development)
-belong to the app. Never edit, move or delete them. They are intentionally not
-listed in the Skills module.
+Those (currently mcp-management, skills-management, prompt-management and
+mini-app-development) belong to the app. Never edit, move or delete them. They
+are intentionally not listed in the Skills module.
+`;
+}
+
+function promptManagementSkillBody(): string {
+  const promptsDir = getAgentPromptsDir();
+  const builtinDir = getBuiltinSkillsDir();
+  return `# Prompt management
+
+You manage this app's custom prompts. A prompt is a single Markdown file:
+
+    ${promptsDir}/<name>.md
+
+The app lists them in Settings > Custom prompts, and the boss sends one from a chat by
+typing \`/\` and picking it: the file's **body** is pasted into his message, which
+he can edit before sending.
+
+The app never invokes a prompt as a command, and neither should you: never tell
+the boss to type \`/name\` himself, because a typed \`/name\` is expanded by the
+underlying agent runtime, which would treat everything after the name (including
+comments and attachment references the app appends) as template arguments and
+drop them. The app replaces such a typed name with the body before sending, but
+picking from the \`/\` list is the way it is meant to be used.
+
+## File format
+
+    ---
+    description: One line saying what the prompt does and when to use it.
+    ---
+
+    The prompt text. This is what lands in the boss's message.
+
+- \`description\` is optional but strongly recommended: it is the second line of
+  every \`/\` popup row and of the Settings list, and without it the app (and the
+  agent runtime) falls back to the body's first line.
+- The body is written **for the boss**, not for you: it becomes his message to a
+  chat or an employee. Write it as the instruction he would type, in his own
+  voice, including any context the recipient needs.
+- Keep it reusable: no dates, no "this time" details. Leave a blank line between
+  sections; plain Markdown is fine (it is sent as text, never rendered).
+- Placeholders are **not** substituted. Never write \`$1\`, \`$ARGUMENTS\` or
+  \`<angle brackets>\` expecting them to be filled in; write self-contained text
+  the boss can trim or extend by hand instead.
+
+## Names
+
+- \`<name>\` must match \`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\$\` — lowercase
+  letters, digits and single dashes, at most 64 characters, no leading or
+  trailing dash. It is what the boss types after \`/\`, so keep it short.
+- The file name is the prompt: renaming means creating the new file and deleting
+  the old one.
+
+## How to work
+
+1. To view prompts, list the \`.md\` files directly under ${promptsDir} and read
+   them. The file name without \`.md\` is the prompt's name.
+2. To add one, write ${promptsDir}/<name>.md with the frontmatter and body above
+   (the write tool creates the folder). Tell the boss its \`/name\` and what it
+   does.
+3. To edit one, read the file and make a targeted edit. Keep the description in
+   sync with what the body now does.
+4. To delete one, remove exactly that file, for example:
+   rm "${promptsDir}/<name>.md"
+   Never delete ${promptsDir} itself, and never touch files there that the boss
+   did not ask you to change.
+5. A prompt change is picked up the next time the \`/\` popup opens (or the
+   Settings page is entered) — a message already typed and sent keeps the text it
+   was sent with.
+
+Do not create prompts for yourself: they are the boss's messages. If he asks for
+"a prompt that does X", ask what he would want to say to get X and turn that into
+the body.
+
+## Built-in skills
+
+The app ships built-in skills under:
+
+    ${builtinDir}
+
+Those (currently mcp-management, skills-management, prompt-management and
+mini-app-development) belong to the app. Never edit, move or delete them.
 `;
 }
 
@@ -383,6 +469,11 @@ function builtinSkillFiles(): BuiltinSkillFile[] {
       name: "skills-management",
       description: SKILLS_MANAGEMENT_DESCRIPTION,
       body: skillsManagementSkillBody(),
+    },
+    {
+      name: "prompt-management",
+      description: PROMPT_MANAGEMENT_DESCRIPTION,
+      body: promptManagementSkillBody(),
     },
     {
       name: "mini-app-development",

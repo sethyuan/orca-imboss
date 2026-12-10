@@ -15,6 +15,7 @@ const DIRECTORIES = [
   "mini-apps",
   "workdir",
   "agent/skills",
+  "agent/prompts",
   "agent/sessions",
   "integrations/media",
 ] as const;

@@ -19,12 +19,11 @@ export const ASSISTANT_ID = 0;
 
 /**
  * Placeholder of the **chat** composer (a root conversation): it advertises the
- * two reference triggers. Direct chats and the agent-session composer keep the
- * plain "What are your instructions?" / "Message ${name} directly" copy, since
- * neither offers `@` or `#`.
+ * three reference triggers. A direct chat keeps the shorter copy with only the
+ * `/` hint, and the agent-session composer has its own.
  */
 export const CHAT_COMPOSER_PLACEHOLDER =
-  "Shift+Enter for new line. Type @ to mention an employee, # to reference a task chat";
+  "Shift+Enter for new line. Type @ to mention an employee, # to reference a task chat, / for a custom prompt";
 
 /**
  * The parts of the preload bridge these fixtures use. Kept local and minimal on

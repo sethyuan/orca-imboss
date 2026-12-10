@@ -21,6 +21,7 @@ import { validateMessageAttachments } from "../db/messages";
 import { agentPrompt, validateAttachmentsPayload } from "../attachment-prompt";
 import { validateCommentsPayload, withComments } from "../comment-prompt";
 import { withBossDirectHint } from "../agent/boss-direct-prompt";
+import { expandLeadingPromptCommand } from "../agent/prompts";
 import { assertInteger, assertString } from "./helpers";
 
 /**
@@ -142,7 +143,12 @@ export function registerAgentSessionHandlers(rpc: Binder): void {
     ): Promise<AgentSessionSendResult> => {
       const safeEmployee = assertInteger(employeeId, "employee id");
       const safeChat = assertInteger(chatId, "chat id");
-      const safeText = assertString(text, "message");
+      // A typed `/name …` becomes the prompt's body before the appends below,
+      // so Pi never sees a leading command and cannot swallow them (see
+      // `agent/prompts.ts`).
+      const safeText = expandLeadingPromptCommand(
+        assertString(text, "message"),
+      );
       // One definition of what an attachment may contain, shared with the stored
       // message path (`validateMessageAttachments`). A session prompt is never
       // stored, but the same trust boundary applies to what reaches the model.

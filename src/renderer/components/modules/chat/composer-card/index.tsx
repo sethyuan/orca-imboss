@@ -41,9 +41,9 @@ import {
   type DraftAnnotationProps,
 } from "../attachment-draft";
 import { AttachMenuButton } from "../attachment-draft/attach-menu";
+import "../chat-input-bar/index.css";
 import { formatChatPreview } from "../preview-text";
 import { displayTitle } from "../relative-time";
-import "../chat-input-bar/index.css";
 
 /**
  * The draft one composer edits, plus the four mutations it needs.
@@ -85,6 +85,14 @@ export interface ComposerHandle {
   focus(): void;
   /** Write the textarea **and** the draft, optionally placing the caret. */
   setText(text: string, caret?: number): void;
+  /**
+   * Scroll the textarea so the caret's line is visible.
+   *
+   * The composer's textarea grows with its content (`field-sizing: content`) up
+   * to a max height and only then scrolls, so this is a no-op for short text and
+   * what keeps a long paste from landing off-screen.
+   */
+  revealCaret(): void;
   /** Clear the textarea and the draft (after a send was accepted). */
   clear(): void;
   /** Append chips through the shared cap rules (a project's folder, etc.). */
@@ -545,6 +553,27 @@ export function ComposerCard({
         if (caret !== undefined) textarea.setSelectionRange(caret, caret);
       }
       binding.setText(value);
+    },
+    revealCaret: (): void => {
+      const textarea = textareaRef.current;
+      if (textarea === null) return;
+      const caret = textarea.selectionStart ?? textarea.value.length;
+      const style = window.getComputedStyle(textarea);
+      const measured = Number.parseFloat(style.lineHeight);
+      const lineHeight =
+        Number.isFinite(measured) && measured > 0
+          ? measured
+          : Number.parseFloat(style.fontSize || "16") * 1.5;
+      const line = textarea.value.slice(0, caret).split("\n").length - 1;
+      // The caret's own line, measured from the top of the content.
+      const caretBottom = (line + 2) * lineHeight;
+      textarea.scrollTop = Math.max(
+        0,
+        Math.min(
+          caretBottom - textarea.clientHeight,
+          textarea.scrollHeight - textarea.clientHeight,
+        ),
+      );
     },
     clear: (): void => {
       if (textareaRef.current) textareaRef.current.value = "";

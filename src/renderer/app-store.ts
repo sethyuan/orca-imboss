@@ -2,6 +2,7 @@ import { ASSISTANT_ID } from "@shared/constants/employees";
 import { SettingKeys } from "@shared/constants/settings";
 import { t } from "@shared/l10n";
 import type {
+  AgentPrompt,
   ChatSummary,
   Employee,
   InstalledSkill,
@@ -120,6 +121,7 @@ export type SettingsSection =
   | "providers"
   | "mcp"
   | "skills"
+  | "prompts"
   | "integrations"
   | "network"
   | "backup"
@@ -130,7 +132,13 @@ export type SettingsSection =
  * that must survive a module switch. See `filters` below.
  */
 export type FilterModule =
-  "chat" | "employees" | "cron" | "spend" | "settings-mcp" | "settings-skills";
+  | "chat"
+  | "employees"
+  | "cron"
+  | "spend"
+  | "settings-mcp"
+  | "settings-skills"
+  | "settings-prompts";
 
 /**
  * Filter state of one module's list pane. Both fields are always present so the
@@ -291,6 +299,7 @@ export const appStore = proxy({
     spend: { query: "", tags: [] as string[] },
     "settings-mcp": { query: "", tags: [] as string[] },
     "settings-skills": { query: "", tags: [] as string[] },
+    "settings-prompts": { query: "", tags: [] as string[] },
   } as Record<FilterModule, ModuleFilterState>,
 
   // Active Settings section. Lifted out of `SettingsModule` so main can
@@ -329,6 +338,12 @@ export const appStore = proxy({
     },
     skills: {
       items: [] as InstalledSkill[],
+      loading: false,
+      loaded: false,
+      error: null as string | null,
+    },
+    prompts: {
+      items: [] as AgentPrompt[],
       loading: false,
       loaded: false,
       error: null as string | null,
@@ -582,6 +597,60 @@ export const appStore = proxy({
     } finally {
       appStore.data.skills.loading = false;
     }
+  },
+
+  // --- Prompts ----------------------------------------------------------------
+  async loadPrompts(): Promise<void> {
+    if (appStore.data.prompts.loading) return;
+    appStore.data.prompts.loading = true;
+    appStore.data.prompts.error = null;
+    try {
+      appStore.data.prompts.items = await imb.prompts.list();
+      appStore.data.prompts.loaded = true;
+    } catch (err) {
+      console.error("[data:prompts]", err instanceof Error ? err.message : err);
+      appStore.data.prompts.error =
+        err instanceof Error ? err.message : String(err);
+    } finally {
+      appStore.data.prompts.loading = false;
+    }
+  },
+  ensurePrompts(): void {
+    if (!appStore.data.prompts.loaded && !appStore.data.prompts.loading) {
+      void appStore.loadPrompts();
+    }
+  },
+  // Prompts are files the boss (or the assistant) can also edit outside the
+  // app, so a re-fetch is the most robust way to reflect a change. First load
+  // shows the loading state; a revisit revalidates silently.
+  async reloadPrompts(): Promise<void> {
+    if (!appStore.data.prompts.loaded) appStore.data.prompts.loading = true;
+    try {
+      appStore.data.prompts.items = await imb.prompts.list();
+      appStore.data.prompts.loaded = true;
+      appStore.data.prompts.error = null;
+    } catch (err) {
+      console.error("[data:prompts]", err instanceof Error ? err.message : err);
+      appStore.data.prompts.error =
+        err instanceof Error ? err.message : String(err);
+    } finally {
+      appStore.data.prompts.loading = false;
+    }
+  },
+
+  /** Insert (or replace by name) one prompt, keeping the list name-sorted. */
+  putPrompt(prompt: AgentPrompt): void {
+    const items = appStore.data.prompts.items;
+    const index = items.findIndex((item) => item.name === prompt.name);
+    if (index >= 0) items[index] = prompt;
+    else items.push(prompt);
+    items.sort((a, b) => a.name.localeCompare(b.name));
+  },
+  removePrompt(name: string): void {
+    const index = appStore.data.prompts.items.findIndex(
+      (item) => item.name === name,
+    );
+    if (index >= 0) appStore.data.prompts.items.splice(index, 1);
   },
 
   // --- Mini Apps --------------------------------------------------------------

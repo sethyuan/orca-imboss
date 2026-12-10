@@ -16,6 +16,7 @@ import { appendMessage, onMessageAppended } from "../db/messages";
 import * as dbChats from "../db/chats";
 import * as dbIntegrations from "../db/integrations";
 import { deliver } from "../agent/session-queue";
+import { expandLeadingPromptCommand } from "../agent/prompts";
 import { maybeGenerateChatTitle } from "../agent/title-gen";
 import { sendToRenderer } from "../notifications";
 import { handleCommand, parseCommand } from "./commands";
@@ -304,9 +305,13 @@ export class IntegrationManager {
       dbIntegrations.updateSessionContext(chatId, message.replyContext);
     }
     const attachments = await saveInboundMedia(platform, chatId, message.media);
+    // A `/name …` from the platform becomes the prompt's body before it is
+    // stored/delivered, exactly like the composers (`agent/prompts.ts`): Pi
+    // would otherwise expand it and swallow the `[Attachments]` block below.
+    // Platform slash commands were already consumed by `parseCommand` above.
     const content =
       message.text.trim().length > 0
-        ? message.text
+        ? expandLeadingPromptCommand(message.text)
         : placeholderText(attachments.length);
     appendMessage(chatId, null, content, {
       ...(attachments.length > 0 ? { attachments } : {}),

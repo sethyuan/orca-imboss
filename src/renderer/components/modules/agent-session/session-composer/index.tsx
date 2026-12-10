@@ -6,6 +6,8 @@ import type {
 } from "@shared/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appStore, sessionKey, useAppSync } from "../../../../app-store";
+import { usePromptPicker } from "../../../../hooks/use-prompt-picker";
+import { RefPopup } from "../../../ref-popup";
 import { EMPTY_DRAFT, toPlainAttachment } from "../../../../chat-draft";
 import { EMPTY_COMMENTS, toPlainComments } from "../../../../comment-draft";
 import { newImageAnnotation } from "../../../../image-annotation-draft";
@@ -114,6 +116,10 @@ export function SessionComposer({
   );
 
   const cardRef = useRef<ComposerHandle>(null);
+  // `/` custom prompts: the same picker the chat composer uses, so picking one
+  // pastes its body here too (and never leaves a `/name` for the agent runtime
+  // to expand).
+  const promptPicker = usePromptPicker(cardRef);
   /** Guards a double submit before the first render lands (`sending` is async). */
   const sendingRef = useRef(false);
   const [sending, setSending] = useState(false);
@@ -242,6 +248,21 @@ export function SessionComposer({
       error={error}
       resetKey={draftKey}
       onSend={(live) => void send(live)}
+      overlay={
+        <RefPopup
+          trigger={promptPicker.trigger}
+          candidates={promptPicker.candidates}
+          selectedIndex={promptPicker.index}
+          onSelect={promptPicker.insert}
+          onHoverIndex={promptPicker.setIndex}
+          loading={promptPicker.loading}
+        />
+      }
+      // The picker's keys come first: a navigation key must win over "Enter
+      // sends" (the card calls this before its own handling).
+      onKeyDown={promptPicker.onKeyDown}
+      onTextChanged={promptPicker.onTextChanged}
+      onCaretMove={promptPicker.onCaretMove}
       draftAnnotation={draftAnnotation}
       pendingComments={{
         count: pendingComments.length,

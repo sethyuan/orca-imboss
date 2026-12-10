@@ -14,6 +14,7 @@ import { registerMessageHandlers } from "./message";
 import { registerMiniAppHandlers } from "./miniapps";
 import { registerNetworkHandlers } from "./network";
 import { registerProjectHandlers } from "./project";
+import { registerPromptHandlers } from "./prompt";
 import { registerProviderHandlers } from "./provider";
 import { registerSessionHandlers } from "./session";
 import { registerSettingsHandlers } from "./settings";
@@ -50,6 +51,7 @@ export function registerRemoteHandlers(bind: Binder): void {
   registerMessageHandlers(bind);
   registerProviderHandlers(bind);
   registerSkillHandlers(bind);
+  registerPromptHandlers(bind);
   // Pluggable feature: its own master switch (see `SPEND_STATS_ENABLED`).
   if (SPEND_STATS_ENABLED) registerSpendHandlers(bind);
   // Pluggable feature: its own master switch (see `IMAGE_GENERATION_ENABLED`).

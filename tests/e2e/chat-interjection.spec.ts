@@ -55,7 +55,8 @@ test.afterEach(async () => {
 });
 
 /** Placeholder of a conversation's composer (a direct chat offers no `@`/`#`). */
-const COMPOSER_PLACEHOLDER = "What are your instructions?";
+const COMPOSER_PLACEHOLDER =
+  "What are your instructions? Type / for a custom prompt";
 
 interface StoredMessage {
   content: string;
