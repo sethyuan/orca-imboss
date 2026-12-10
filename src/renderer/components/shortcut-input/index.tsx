@@ -7,6 +7,7 @@ import {
 } from "@shared/shortcut";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cls } from "reactutils";
+import { Button } from "../button";
 import "./index.css";
 
 /** Localized explanation for a rejected accelerator. */
@@ -182,8 +183,8 @@ export function ShortcutInput({
               : formatAccelerator(value, imb.platform)}
         </span>
 
-        <button
-          type="button"
+        <Button
+          variant="secondary"
           className="imb-shortcut-btn"
           onClick={() => {
             if (recording) {
@@ -195,11 +196,11 @@ export function ShortcutInput({
           }}
         >
           {recording ? t("Cancel") : value === null ? t("Set") : t("Change")}
-        </button>
+        </Button>
 
         {!recording && value !== null && !isDefault && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             className="imb-shortcut-btn"
             onClick={() => {
               setLocalError(null);
@@ -207,12 +208,12 @@ export function ShortcutInput({
             }}
           >
             {t("Reset")}
-          </button>
+          </Button>
         )}
 
         {!recording && value !== null && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             className="imb-shortcut-btn"
             onClick={() => {
               setLocalError(null);
@@ -220,7 +221,7 @@ export function ShortcutInput({
             }}
           >
             {t("Turn off")}
-          </button>
+          </Button>
         )}
       </div>
 
