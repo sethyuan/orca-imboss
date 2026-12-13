@@ -174,10 +174,21 @@
   color: var(--imb-accent-on);
 }
 
+/* "Waiting for the boss to decide…": a real state, not decoration — so it is not
+   the grey italic of "working…" but the warning tint, which reads as "blocked on
+   you" without shouting. */
+.imb-ws-bubble[data-kind="waiting"] {
+  color: var(--imb-warn);
+  border-color: color-mix(in srgb, var(--imb-warn) 45%, var(--imb-sep-strong));
+  text-align: center;
+  font-weight: var(--imb-fw-medium);
+}
+
 /* Only the focused room's message bubble is a control: it is the one that opens
    the reading view, so it is the only one that takes pointer events. In the grid
    every bubble is `none` and a click falls through to the room behind it. */
-.imb-ws-bubble[data-focus="1"][data-kind="message"] {
+.imb-ws-bubble[data-focus="1"][data-kind="message"],
+.imb-ws-bubble[data-focus="1"][data-kind="waiting"] {
   pointer-events: auto;
   cursor: pointer;
 }
@@ -404,6 +415,10 @@
 
 .imb-ws-card-person.imb-is-working .imb-ws-card-name {
   font-weight: var(--imb-fw-medium);
+}
+
+.imb-ws-card-person.imb-is-waiting .imb-ws-card-task {
+  color: var(--imb-warn);
 }
 
 .imb-ws-card-task {

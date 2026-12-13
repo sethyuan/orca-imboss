@@ -1,5 +1,7 @@
 import { type Camera, Vector3 } from "three";
 
+import type { BubbleKind, WaitingAsk } from "../state-machine";
+
 /**
  * The HTML layer that floats over the WebGL scene: employee bubbles, room name
  * plates and the hover card.
@@ -28,14 +30,17 @@ export interface HudBubble {
   /** World position the bubble hangs from (above the employee's head). */
   anchor: Vector3;
   /** What the bubble shows — decided by the state machine, not by the snapshot. */
-  kind: "working" | "message";
+  kind: BubbleKind;
   content: string;
+  /** The unanswered question card (`waiting` bubbles): where a click lands. */
+  ask: WaitingAsk | null;
 }
 
 /** What React needs to render one bubble. */
 export interface HudBubbleContent {
-  kind: "working" | "message";
+  kind: BubbleKind;
   content: string;
+  ask: WaitingAsk | null;
 }
 
 export interface HudRoomLabel {
@@ -125,7 +130,11 @@ export class HudLayer {
     const seen = new Set<string>();
     for (const bubble of bubbles) {
       seen.add(bubble.key);
-      const content = { kind: bubble.kind, content: bubble.content };
+      const content: HudBubbleContent = {
+        kind: bubble.kind,
+        content: bubble.content,
+        ask: bubble.ask,
+      };
       const existingElement = this.bubbleElements.get(bubble.key);
       if (existingElement === undefined) {
         const element = document.createElement("div");
@@ -139,7 +148,9 @@ export class HudLayer {
       if (
         previous === undefined ||
         previous.kind !== content.kind ||
-        previous.content !== content.content
+        previous.content !== content.content ||
+        previous.ask?.messageId !== content.ask?.messageId ||
+        previous.ask?.chatId !== content.ask?.chatId
       ) {
         onTarget(bubble.key, existingElement, content);
       }
@@ -154,6 +165,7 @@ export class HudLayer {
       this.bubbleContent.set(bubble.key, {
         kind: bubble.kind,
         content: bubble.content,
+        ask: bubble.ask,
       });
     for (const key of this.bubbleContent.keys())
       if (!seen.has(key)) this.bubbleContent.delete(key);

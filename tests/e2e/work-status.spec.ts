@@ -80,6 +80,29 @@ async function mode(window: Page): Promise<"3d" | "2d"> {
   return value === "3d" ? "3d" : "2d";
 }
 
+/**
+ * Make the window behave like a machine whose GPU cannot give us a context: the
+ * module probes once, exactly as it does at startup. `reload()` afterwards.
+ */
+async function disableWebgl(window: Page): Promise<void> {
+  await window.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function getContext(
+      this: HTMLCanvasElement,
+      contextId: string,
+      ...rest: unknown[]
+    ) {
+      if (contextId === "webgl" || contextId === "webgl2") return null;
+      return (
+        original as unknown as (
+          id: string,
+          ...args: unknown[]
+        ) => RenderingContext | null
+      ).call(this, contextId, ...rest);
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  });
+}
+
 /** Task-group ids, in the order the fixtures created them. */
 interface SeededRooms {
   rootChatId: number;
@@ -370,6 +393,241 @@ test("only the group that woke the assistant becomes a room", async () => {
   await expectRoomCount(session.window, 0);
 });
 
+/**
+ * Answer a question card through the app's own channel (the same call the card
+ * makes), which also writes the `answer` row the board reads.
+ */
+async function answerAsk(
+  session: LaunchedApp,
+  chatId: number,
+  askMessageId: number,
+): Promise<void> {
+  await session.window.evaluate(
+    async (payload: string) => {
+      const [targetChat, askId] = JSON.parse(payload) as [number, number];
+      const api = (
+        window as unknown as {
+          imb: {
+            messages: {
+              answer: (
+                chatId: number,
+                askMessageId: number,
+                answers: object,
+              ) => Promise<unknown>;
+            };
+          };
+        }
+      ).imb;
+      await api.messages.answer(targetChat, askId, { answers: [] });
+    },
+    JSON.stringify([chatId, askMessageId]),
+  );
+}
+
+test("a pending question card shows the assistant waiting, and the answer clears it", async () => {
+  const session = app!;
+  const rooms = await seedRooms(session.window, session.dataRoot);
+  // The assistant asks about this group from the boss's chat — the normal route, so
+  // the card carries the group link `imb_ask` writes. Nothing has answered it.
+  const askId = seedAskMessage(session.dataRoot, {
+    chatId: rooms.rootChatId,
+    text: "Should the migration stay reversible?",
+    groupChatId: rooms.openRoom,
+  });
+  await openBoard(session.window);
+
+  // The room is on the board because Anna works in it — the assistant is *not*
+  // running, and that is exactly the state the board has to explain.
+  await startEmployeeRun(session.window, rooms.openRoom, rooms.anna);
+  await expectRoomCount(session.window, 1);
+
+  const line = module(session.window)
+    .locator(".imb-ws-sr li")
+    .filter({ hasText: "Search revamp" });
+  await expect(line).toContainText("Waiting for the boss to decide…");
+  if ((await mode(session.window)) === "3d") {
+    await expect(
+      module(session.window).locator('.imb-ws-bubble[data-kind="waiting"]'),
+    ).toHaveCount(1);
+  } else {
+    await expect(
+      module(session.window).locator(".imb-ws-card-person.imb-is-waiting"),
+    ).toHaveCount(1);
+  }
+
+  // Answering the card ends the wait without a reload or a Refresh click…
+  await answerAsk(session, rooms.rootChatId, askId);
+  await expect(line).not.toContainText("Waiting for the boss to decide…");
+  if ((await mode(session.window)) === "3d") {
+    await expect(
+      module(session.window).locator('.imb-ws-bubble[data-kind="waiting"]'),
+    ).toHaveCount(0);
+  } else {
+    await expect(
+      module(session.window).locator(".imb-ws-card-person.imb-is-waiting"),
+    ).toHaveCount(0);
+  }
+
+  // …and the sibling group never shows the wait (the card names one group only).
+  const doneLine = module(session.window)
+    .locator(".imb-ws-sr li")
+    .filter({ hasText: "Docs pass" });
+  await expect(doneLine).toHaveCount(0);
+
+  // Answering wakes the assistant; end that run and Anna's.
+  await settleRun(session.window, 0, rooms.rootChatId);
+  await settleRun(session.window, rooms.anna, rooms.openRoom);
+});
+
+test("the waiting bubble opens the question card it is waiting on", async () => {
+  const session = app!;
+  const rooms = await seedRooms(session.window, session.dataRoot);
+  const askId = seedAskMessage(session.dataRoot, {
+    chatId: rooms.rootChatId,
+    text: "Keep the migration reversible?",
+    groupChatId: rooms.openRoom,
+  });
+  // The boss kept talking afterwards, so opening the chat normally lands on the
+  // tail — only a real jump can put the card on screen.
+  await session.window.evaluate(
+    async (payload: string) => {
+      const [chatId, count] = JSON.parse(payload) as [number, number];
+      const api = (
+        window as unknown as {
+          imb: {
+            messages: {
+              append: (
+                chatId: number,
+                sender: number | null,
+                content: string,
+              ) => Promise<unknown>;
+            };
+          };
+        }
+      ).imb;
+      for (let index = 0; index < count; index += 1) {
+        await api.messages.append(
+          chatId,
+          null,
+          `Follow-up ${index}: ${"a long paragraph that keeps the thread scrolling. ".repeat(3)}`,
+        );
+      }
+    },
+    JSON.stringify([rooms.rootChatId, 30]),
+  );
+
+  await openBoard(session.window);
+  test.skip(
+    (await mode(session.window)) === "2d",
+    "no usable WebGL in this environment",
+  );
+
+  await startEmployeeRun(session.window, rooms.openRoom, rooms.anna);
+  await expectRoomCount(session.window, 1);
+  await focusOnlyRoom(session.window);
+
+  // In a focused room the waiting bubble is the control (in the grid it stays a
+  // glance, like every other bubble).
+  const bubble = module(session.window)
+    .locator('.imb-ws-bubble[data-kind="waiting"]')
+    .first();
+  await expect(bubble).toBeVisible();
+  await expect(bubble).toHaveAttribute("data-focus", "1");
+  await expect(bubble).toHaveAttribute("role", "button");
+  await bubble.click();
+
+  // It landed on the card: the boss's chat is open and the card's row is inside the
+  // thread's viewport (a plain open would have shown the tail instead).
+  const thread = session.window.locator(".imb-thread");
+  await expect(thread).toBeVisible();
+  const card = session.window.locator(`[data-message-id="${askId}"]`);
+  await expect(card).toContainText("Keep the migration reversible?");
+  await expect
+    .poll(async () => {
+      const box = await card.boundingBox();
+      const view = await thread.boundingBox();
+      if (box === null || view === null) return false;
+      return (
+        box.y + box.height > view.y + 1 && box.y < view.y + view.height - 1
+      );
+    })
+    .toBe(true);
+});
+
+test("a question card posted inside the group opens in that group's thread too", async () => {
+  const session = app!;
+  const rooms = await seedRooms(session.window, session.dataRoot);
+  // The rarer route: the card is posted into the task group itself. It belongs to
+  // this group, and clicking the wait must land on it there (a group chat is a Nav
+  // entry, not the Chat module).
+  const askId = seedAskMessage(session.dataRoot, {
+    chatId: rooms.openRoom,
+    text: "Keep the migration reversible?",
+    groupChatId: rooms.openRoom,
+  });
+  await session.window.evaluate(
+    async (payload: string) => {
+      const [chatId, count] = JSON.parse(payload) as [number, number];
+      const api = (
+        window as unknown as {
+          imb: {
+            messages: {
+              append: (
+                chatId: number,
+                sender: number | null,
+                content: string,
+              ) => Promise<unknown>;
+            };
+          };
+        }
+      ).imb;
+      for (let index = 0; index < count; index += 1) {
+        await api.messages.append(
+          chatId,
+          null,
+          `Follow-up ${index}: ${"a long paragraph that keeps the thread scrolling. ".repeat(3)}`,
+        );
+      }
+    },
+    JSON.stringify([rooms.openRoom, 30]),
+  );
+
+  await openBoard(session.window);
+  test.skip(
+    (await mode(session.window)) === "2d",
+    "no usable WebGL in this environment",
+  );
+
+  await startEmployeeRun(session.window, rooms.openRoom, rooms.anna);
+  await expectRoomCount(session.window, 1);
+  await focusOnlyRoom(session.window);
+
+  const bubble = module(session.window)
+    .locator('.imb-ws-bubble[data-kind="waiting"]')
+    .first();
+  await expect(bubble).toBeVisible();
+  await bubble.click();
+
+  // The group's own thread opened, and the card's row is inside its viewport.
+  const thread = session.window.locator(".imb-thread");
+  await expect(thread).toBeVisible();
+  await expect(session.window.locator(".imb-gc-heading")).toContainText(
+    "Search revamp",
+  );
+  const card = session.window.locator(`[data-message-id="${askId}"]`);
+  await expect(card).toContainText("Keep the migration reversible?");
+  await expect
+    .poll(async () => {
+      const box = await card.boundingBox();
+      const view = await thread.boundingBox();
+      if (box === null || view === null) return false;
+      return (
+        box.y + box.height > view.y + 1 && box.y < view.y + view.height - 1
+      );
+    })
+    .toBe(true);
+});
+
 test("each room shows its own group's progress card", async () => {
   const session = app!;
   const rooms = await seedRooms(session.window, session.dataRoot);
@@ -522,24 +780,7 @@ test("the board keeps the order the rooms appeared in", async () => {
 test("without a usable WebGL context the board degrades to cards", async () => {
   const session = app!;
   const rooms = await seedRooms(session.window, session.dataRoot);
-  // Make the window behave like a machine whose GPU cannot give us a context: the
-  // module probes once, exactly as it does at startup.
-  await session.window.addInitScript(() => {
-    const original = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function getContext(
-      this: HTMLCanvasElement,
-      contextId: string,
-      ...rest: unknown[]
-    ) {
-      if (contextId === "webgl" || contextId === "webgl2") return null;
-      return (
-        original as unknown as (
-          id: string,
-          ...args: unknown[]
-        ) => RenderingContext | null
-      ).call(this, contextId, ...rest);
-    } as typeof HTMLCanvasElement.prototype.getContext;
-  });
+  await disableWebgl(session.window);
   await session.reload();
   await openBoard(session.window);
   await expect(module(session.window)).toHaveAttribute("data-ws-mode", "2d");
@@ -559,6 +800,36 @@ test("without a usable WebGL context the board degrades to cards", async () => {
   await expect(card).toContainText(
     "The migration is in — @Anna can start now.",
   );
+});
+
+test("without WebGL the card board still says the assistant is waiting", async () => {
+  const session = app!;
+  const rooms = await seedRooms(session.window, session.dataRoot);
+  const askId = seedAskMessage(session.dataRoot, {
+    chatId: rooms.rootChatId,
+    text: "Should the migration stay reversible?",
+    groupChatId: rooms.openRoom,
+  });
+  await disableWebgl(session.window);
+  await session.reload();
+  await openBoard(session.window);
+  await expect(module(session.window)).toHaveAttribute("data-ws-mode", "2d");
+
+  await startEmployeeRun(session.window, rooms.openRoom, rooms.anna);
+  await expectRoomCount(session.window, 1);
+
+  const card = module(session.window).locator(".imb-ws-card").first();
+  await expect(card).toContainText("Search revamp");
+  await expect(card).toContainText("Waiting for the boss to decide…");
+  await expect(
+    module(session.window).locator(".imb-ws-card-person.imb-is-waiting"),
+  ).toHaveCount(1);
+
+  await answerAsk(session, rooms.rootChatId, askId);
+  await expect(card).not.toContainText("Waiting for the boss to decide…");
+  await expect(
+    module(session.window).locator(".imb-ws-card-person.imb-is-waiting"),
+  ).toHaveCount(0);
 });
 
 /**

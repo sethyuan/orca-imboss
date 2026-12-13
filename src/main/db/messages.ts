@@ -103,10 +103,11 @@ function emitMessageAppended(message: Message): void {
 
 /**
  * Kinds whose payload may carry the `steps` blob's `chatId` link to a task
- * group: the progress card (reports on a group) and the app-generated
- * `interrupted` notice (records that the boss halted a group).
+ * group: the progress card (reports on a group), the question card (the group the
+ * boss's answer will unblock, which is the room that shows "waiting for the boss")
+ * and the app-generated `interrupted` notice (records that the boss halted a group).
  */
-const GROUP_LINK_KINDS = new Set<string>(["progress", "interrupted"]);
+const GROUP_LINK_KINDS = new Set<string>(["progress", "ask", "interrupted"]);
 
 const MAX_SEARCH_QUERY_LENGTH = 200;
 const MAX_SEARCH_RESULTS = 50;
@@ -410,10 +411,14 @@ export function appendMessage(
 
   // The work-status view (task-group rooms) re-reads its snapshot when a message
   // can change it: a progress card (it *is* a room's screen), a message that
-  // woke someone (it becomes that sender's bubble), or anything posted into a
-  // task group at all (a new group's join notice is how a room first appears).
+  // woke someone (it becomes that sender's bubble), a question card or its answer
+  // (they decide whether the assistant is waiting for the boss), or anything
+  // posted into a task group at all (a new group's join notice is how a room first
+  // appears).
   if (
     kind === "progress" ||
+    kind === "ask" ||
+    kind === "answer" ||
     notifyJson !== null ||
     chatRow.fromChatId !== null
   ) {

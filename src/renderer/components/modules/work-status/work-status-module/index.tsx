@@ -61,8 +61,10 @@ function plateLabel(room: WorkRoom): string {
 interface BubbleRef {
   chatId: number;
   employeeId: number;
-  kind: "working" | "message";
+  kind: "working" | "message" | "waiting";
   content: string;
+  /** The unanswered question card a `waiting` bubble opens. */
+  ask: { chatId: number; messageId: number } | null;
 }
 
 function bubbleParts(
@@ -80,8 +82,12 @@ function bubbleParts(
 export function WorkStatusModule(): React.JSX.Element {
   const { module, theme } = useApp();
   const active = module === "work-status";
-  const { rooms, truncated, loading, error, loaded, reload } =
+  const { rooms, pendingAsks, truncated, loading, error, loaded, reload } =
     useWorkRooms(active);
+  // One lookup per render: is this room's assistant waiting for the boss?
+  const pendingAskByGroup = new Map(
+    pendingAsks.map((ask) => [ask.groupChatId, ask] as const),
+  );
 
   // Decided once per session: without a usable WebGL context the module shows the
   // 2D board instead (a lost context can only be lost, never gained).
@@ -117,6 +123,8 @@ export function WorkStatusModule(): React.JSX.Element {
 
   const roomsRef = useRef(rooms);
   roomsRef.current = rooms;
+  const pendingAsksRef = useRef(pendingAsks);
+  pendingAsksRef.current = pendingAsks;
   const darkRef = useRef(dark);
   darkRef.current = dark;
   const activeRef = useRef(active);
@@ -146,7 +154,12 @@ export function WorkStatusModule(): React.JSX.Element {
           } else {
             next.set(key, {
               element,
-              ref: { ...parts, kind: content.kind, content: content.content },
+              ref: {
+                ...parts,
+                kind: content.kind,
+                content: content.content,
+                ask: content.ask,
+              },
             });
           }
           return next;
@@ -163,7 +176,11 @@ export function WorkStatusModule(): React.JSX.Element {
       onContextLost: () => setMode("2d"),
     });
     stageRef.current = stage;
-    stage.setRooms({ rooms: roomsRef.current, truncated: false });
+    stage.setRooms({
+      rooms: roomsRef.current,
+      truncated: false,
+      pendingAsks: pendingAsksRef.current,
+    });
     stage.setTheme(darkRef.current);
     stage.setActive(activeRef.current);
     // A rebuilt stage (the board went empty and came back) starts in bird's-eye;
@@ -183,8 +200,8 @@ export function WorkStatusModule(): React.JSX.Element {
   }, [host, mode]);
 
   useEffect(() => {
-    stageRef.current?.setRooms({ rooms, truncated });
-  }, [rooms, truncated]);
+    stageRef.current?.setRooms({ rooms, truncated, pendingAsks });
+  }, [rooms, truncated, pendingAsks]);
 
   useEffect(() => {
     stageRef.current?.setActive(active);
@@ -313,23 +330,30 @@ export function WorkStatusModule(): React.JSX.Element {
         {/* The 3D scene is pixels: screen readers (and tests without a GPU) get
             the same board as text, always. */}
         <ul className="imb-ws-sr">
-          {rooms.map((room) => (
-            <li key={room.chatId}>
-              {room.title} —{" "}
-              {room.progress === null
-                ? t("No progress yet")
-                : `${room.progress.title}: ${
-                    room.progress.steps.filter((step) => step.status === "done")
-                      .length
-                  }/${room.progress.steps.length} ${t("Done")}`}
-              {rooms.length > 0
-                ? `; ${t("${count} working").replace(
-                    "${count}",
-                    String(room.members.filter((m) => m.running).length),
-                  )}`
-                : ""}
-            </li>
-          ))}
+          {rooms.map((room) => {
+            const asked = pendingAskByGroup.get(room.chatId) ?? null;
+            return (
+              <li key={room.chatId}>
+                {room.title} —{" "}
+                {room.progress === null
+                  ? t("No progress yet")
+                  : `${room.progress.title}: ${
+                      room.progress.steps.filter(
+                        (step) => step.status === "done",
+                      ).length
+                    }/${room.progress.steps.length} ${t("Done")}`}
+                {rooms.length > 0
+                  ? `; ${t("${count} working").replace(
+                      "${count}",
+                      String(room.members.filter((m) => m.running).length),
+                    )}`
+                  : ""}
+                {asked === null
+                  ? ""
+                  : `; ${t("Waiting for the boss to decide…")}`}
+              </li>
+            );
+          })}
         </ul>
 
         {/* Name plates: positioned by the scene (a 3D anchor), rendered here so
@@ -369,7 +393,9 @@ export function WorkStatusModule(): React.JSX.Element {
           ),
         )}
 
-        {showBoard ? <RoomBoard rooms={rooms} /> : null}
+        {showBoard ? (
+          <RoomBoard rooms={rooms} pendingAskByGroup={pendingAskByGroup} />
+        ) : null}
         {!showStage && !showBoard && loading ? (
           <div className="imb-ws-empty">{t("Loading…")}</div>
         ) : null}
@@ -405,6 +431,9 @@ export function WorkStatusModule(): React.JSX.Element {
  * employee posted when it woke someone, and that text is authored as Markdown
  * with `@<id>` mentions — exactly what a thread bubble shows. Clicking it opens
  * the reading view; the "working…" bubble is not a message, so it is inert.
+ *
+ * The "waiting for the boss" bubble is the one other thing that can be clicked:
+ * it jumps to the question card it is waiting on, so the boss can answer it.
  */
 function BubbleView({
   bubbleRef,
@@ -428,6 +457,41 @@ function BubbleView({
     return (
       <div className="imb-ws-bubble" data-kind="working" {...size}>
         <span className="imb-ws-bubble-working">{t("Working…")}</span>
+        <span className="imb-ws-bubble-tail" aria-hidden="true" />
+      </div>
+    );
+  }
+
+  if (bubbleRef.kind === "waiting") {
+    const ask = bubbleRef.ask;
+    const open =
+      ask === null
+        ? undefined
+        : (): void => {
+            void appStore.openConversationAtMessage(ask.chatId, ask.messageId);
+          };
+    return (
+      <div
+        className="imb-ws-bubble"
+        data-kind="waiting"
+        {...size}
+        {...(interactive && ask !== null
+          ? {
+              role: "button",
+              tabIndex: 0,
+              "aria-label": t("Show the question card"),
+              onClick: open,
+              onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                open?.();
+              },
+            }
+          : {})}
+      >
+        <span className="imb-ws-bubble-waiting">
+          {t("Waiting for the boss to decide…")}
+        </span>
         <span className="imb-ws-bubble-tail" aria-hidden="true" />
       </div>
     );

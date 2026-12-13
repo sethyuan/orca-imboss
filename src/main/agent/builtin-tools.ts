@@ -47,6 +47,7 @@ import {
 } from "../image-gen";
 import { readMcpServers } from "../mcp-store";
 import { alertOneLine } from "./alert-text";
+import { resolveAskGroup } from "./ask-group";
 import { resolveProgressGroup } from "./progress-group";
 import { notifyEmployeesChanged } from "../employee-events";
 import { notifyAlert } from "../notifications";
@@ -1475,8 +1476,12 @@ function addParticipantTool(env: AgentEnvironment): AnyPiTool {
  * so an answer may carry a top-level `supplement` string next to `answers`: the
  * boss's instructions *beyond* the questions (absent when left empty). It is
  * part of the answer and must be honoured — see the tool description.
+ *
+ * The card also records the task group it is about (see `ask-group.ts`): the room
+ * of that group shows "waiting for the boss" on the work-status board until the
+ * answer exists, so the link is written with the card rather than guessed later.
  */
-function askTool(env: AgentEnvironment): AnyPiTool {
+function askTool(env: AgentEnvironment, callingChatId: number): AnyPiTool {
   return {
     name: "imb_ask",
     label: "Ask the boss",
@@ -1555,11 +1560,27 @@ function askTool(env: AgentEnvironment): AnyPiTool {
         attachmentTotal?: number;
         alert?: string | null;
       };
+      const wakeGroup = readWakeGroup(ASSISTANT_ID, callingChatId);
+      const postedInto = dbChats.getChat(input.chatId);
+      const groupChatId = resolveAskGroup({
+        postedChatId: input.chatId,
+        postedChatIsGroup:
+          postedInto !== null && postedInto.fromChatId !== null,
+        postedChatRootId: dbChats.getRootChatId(input.chatId),
+        wakeGroupChatId: wakeGroup,
+        wakeGroupRootId:
+          wakeGroup === null ? null : dbChats.getRootChatId(wakeGroup),
+      });
       const message = await performSendMessage(env, {
         senderEmployeeId: ASSISTANT_ID,
         chatId: input.chatId,
         kind: "ask",
         content: JSON.stringify(input.questions),
+        // The room that shows "waiting for the boss" is picked by this link, so it
+        // travels with the card (see `ask-group.ts`). No group → no link: a
+        // question about the conversation itself has no room, and guessing one is
+        // worse than showing nothing.
+        ...(groupChatId === null ? {} : { groupChatId }),
         attachments: input.attachments,
         attachmentTotal: input.attachmentTotal,
         alert: input.alert,
@@ -2061,7 +2082,7 @@ export function createTeamToolDefinitions(
     tools.push(progressTool(env, chatId));
     // `imb_ask` is assistant-only (it asks the boss); employees exchange
     // questions and answers as plain text messages.
-    tools.push(askTool(env));
+    tools.push(askTool(env, chatId));
     // Status + intervention are assistant-only orchestration tools: they are how
     // the assistant sees what an employee is doing right now and aborts its
     // current turn to redirect it. Employees must never get them — this

@@ -179,6 +179,10 @@ async function main(): Promise<void> {
     // from the E2E suite and are asserted here against the real tools.
     await runJoinNoticeChecks();
 
+    // `imb_ask` writes the group link the board reads the wait from — again only
+    // reachable through the real tool.
+    await runAskGroupChecks();
+
     const server = await startRpcServer({
       config: { listen: "127.0.0.1:0", token: TOKEN, dataRoot, tls: null },
       handlers,
@@ -960,18 +964,28 @@ function runWorkStatusChecks(): void {
   );
 
   // ── the assistant runs in the root chat, never inside the group ───────────
-  const assistantWorking = readWorkRooms([{ employeeId: 0, chatId: root.id }]);
-  const assistantTitles = assistantWorking.rooms
-    .map((room) => room.title)
-    .sort();
+  // A run woken by nothing group-shaped (the boss typing in his own chat) is about
+  // no group at all: the root's sibling groups must not turn into rooms for it.
+  const plainAssistantRun = readWorkRooms([{ employeeId: 0, chatId: root.id }]);
   check(
-    "an assistant run in the root chat puts its groups on the board",
-    assistantTitles.join(",") === "Harness done group,Harness open group",
-    assistantTitles.join(","),
+    "an assistant run with no wake group puts no sibling group on the board",
+    plainAssistantRun.rooms.length === 0,
+    plainAssistantRun.rooms.map((room) => room.title).join(","),
+  );
+
+  // A wake from one group is about that group only, and it is the orchestrator who
+  // is working in it — never an employee.
+  const groupWake = readWorkRooms([
+    { employeeId: 0, chatId: root.id, wakeGroupChatId: openGroup.id },
+  ]);
+  check(
+    "an assistant run woken by a group puts only that group on the board",
+    groupWake.rooms.length === 1 && groupWake.rooms[0]?.chatId === openGroup.id,
+    groupWake.rooms.map((room) => room.title).join(","),
   );
   check(
     "that run is the orchestrator's, not an employee's",
-    assistantWorking.rooms.every((room) => {
+    groupWake.rooms.every((room) => {
       const orchestrator = room.members.find((member) => member.orchestrator);
       const others = room.members.filter((member) => !member.orchestrator);
       return (
@@ -1039,7 +1053,182 @@ function runWorkStatusChecks(): void {
     `${overflow.rooms.length} truncated=${overflow.truncated}`,
   );
 
+  // ── question cards the assistant is waiting on ────────────────────────────
+  // `imb_ask` writes the group link (see `ask-group.ts`); the board shows the wait
+  // on that group's room and drops it as soon as the boss's answer exists.
+  const askRoot = createChat("Harness asks", [0, anna]);
+  const askGroup = createChat("Harness ask group", [0, anna], {
+    fromChatId: askRoot.id,
+  });
+  appendMessage(askRoot.id, 0, JSON.stringify({ questions: [] }), {
+    kind: "ask",
+    groupChatId: askGroup.id,
+  });
+  const withAsk = readWorkRooms([{ employeeId: anna, chatId: askGroup.id }]);
+  check(
+    "an unanswered card makes its group's room wait for the boss",
+    withAsk.pendingAsks.length === 1 &&
+      withAsk.pendingAsks[0]?.groupChatId === askGroup.id &&
+      withAsk.pendingAsks[0]?.chatId === askRoot.id,
+    JSON.stringify(withAsk.pendingAsks),
+  );
+
+  // A card nobody can attribute (no group link) belongs to no room.
+  const unattributedAsk = appendMessage(
+    askRoot.id,
+    0,
+    JSON.stringify({ questions: [] }),
+    { kind: "ask" },
+  );
+  const unattributed = readWorkRooms([
+    { employeeId: anna, chatId: askGroup.id },
+  ]);
+  check(
+    "a card without a group link never shows a wait on a room",
+    !unattributed.pendingAsks.some(
+      (ask) => ask.messageId === unattributedAsk.id,
+    ),
+    JSON.stringify(unattributed.pendingAsks),
+  );
+
+  // Answering it (the linked row, as the card writes it) clears the wait.
+  const askedAgain = appendMessage(
+    askRoot.id,
+    0,
+    JSON.stringify({ questions: [] }),
+    {
+      kind: "ask",
+      groupChatId: askGroup.id,
+    },
+  );
+  appendMessage(
+    askRoot.id,
+    null,
+    JSON.stringify({ answers: [], askMessageId: askedAgain.id }),
+    { kind: "answer" },
+  );
+  const answered = readWorkRooms([{ employeeId: anna, chatId: askGroup.id }]);
+  check(
+    "an answer to the newest card clears the wait",
+    answered.pendingAsks.length === 0,
+    JSON.stringify(answered.pendingAsks),
+  );
+
+  // Legacy answers (written before the link existed) claim the newest card too.
+  const legacyAsk = appendMessage(
+    askRoot.id,
+    0,
+    JSON.stringify({ questions: [] }),
+    {
+      kind: "ask",
+      groupChatId: askGroup.id,
+    },
+  );
+  appendMessage(askRoot.id, null, JSON.stringify({ answers: [] }), {
+    kind: "answer",
+  });
+  const legacy = readWorkRooms([{ employeeId: anna, chatId: askGroup.id }]);
+  check(
+    "a legacy answer without a link still answers the newest card",
+    legacy.pendingAsks.length === 0,
+    `${legacy.pendingAsks.length} legacyAsk=${legacyAsk.id}`,
+  );
+
+  // Only the newest card counts: an older unanswered card of the same group never
+  // outlives the newer one on the board.
+  const olderAsk = appendMessage(
+    askRoot.id,
+    0,
+    JSON.stringify({ questions: [] }),
+    {
+      kind: "ask",
+      groupChatId: askGroup.id,
+    },
+  );
+  const newerAsk = appendMessage(
+    askRoot.id,
+    0,
+    JSON.stringify({ questions: [] }),
+    {
+      kind: "ask",
+      groupChatId: askGroup.id,
+    },
+  );
+  const newestOnly = readWorkRooms([{ employeeId: anna, chatId: askGroup.id }]);
+  check(
+    "only the newest unanswered card of a group is reported",
+    newestOnly.pendingAsks.length === 1 &&
+      newestOnly.pendingAsks[0]?.messageId === newerAsk.id &&
+      olderAsk.id !== newerAsk.id,
+    JSON.stringify(newestOnly.pendingAsks),
+  );
+
   READ_CASES.push({ channel: "workStatus:rooms", args: [] });
+}
+
+/**
+ * The group link `imb_ask` writes with a question card.
+ *
+ * A card is posted into the boss's chat but belongs to a task group, so the link is
+ * what lets the work-status board show "waiting for the boss" on the right room
+ * (`ask-group.ts`). Only the real tool produces that write, so it is asserted here.
+ */
+async function runAskGroupChecks(): Promise<void> {
+  const root = createChat("Harness ask tool root", [0]);
+  const group = createChat("Harness ask tool group", [0], {
+    fromChatId: root.id,
+  });
+  const tools = createTeamToolDefinitions({
+    env: { rootDir: tmpdir() },
+    employeeId: 0,
+    chatId: root.id,
+  });
+  const askTool = tools.find((tool) => tool.name === "imb_ask");
+  if (!askTool) throw new Error("the assistant tool set is missing imb_ask");
+  const questions = {
+    questions: [{ id: "q1", text: "Ship it?", type: "free" }],
+  };
+
+  // Posted inside the group: the group is the link.
+  const inGroup = toolResultJson(
+    await callTeamTool(askTool, "harness-ask-group", {
+      chatId: group.id,
+      questions,
+    }),
+  ) as { id: number };
+  check(
+    "a question card posted in a task group links to that group",
+    listMessages(group.id).find((m) => m.id === inGroup.id)?.groupChatId ===
+      group.id,
+    String(
+      listMessages(group.id).find((m) => m.id === inGroup.id)?.groupChatId,
+    ),
+  );
+
+  // Posted in the boss's chat with no group-shaped wake: no link, never a guess.
+  const inRoot = toolResultJson(
+    await callTeamTool(askTool, "harness-ask-root", {
+      chatId: root.id,
+      questions,
+    }),
+  ) as { id: number };
+  const rootCard = listMessages(root.id).find((m) => m.id === inRoot.id);
+  check(
+    "a question card with no group to report on carries no link",
+    rootCard !== undefined && rootCard.groupChatId === null,
+    String(rootCard?.groupChatId),
+  );
+
+  // …so that card shows no wait on any room, while the group one does.
+  const pending = readWorkRooms([{ employeeId: 0, chatId: root.id }]);
+  const mine = pending.pendingAsks.filter(
+    (ask) => ask.groupChatId === group.id,
+  );
+  check(
+    "only the attributed card reaches the board",
+    mine.length === 1 && mine[0]?.messageId === inGroup.id,
+    JSON.stringify(pending.pendingAsks),
+  );
 }
 
 /**

@@ -1,5 +1,5 @@
 import { t } from "@shared/l10n";
-import type { WorkRoom } from "@shared/types";
+import type { WorkRoom, WorkRoomAsk } from "@shared/types";
 import { cls } from "reactutils";
 import { appStore } from "../../../app-store";
 import { EmployeeAvatar } from "../../employee-avatar";
@@ -19,19 +19,34 @@ import { ProgressCard } from "../chat/progress-card";
 
 export interface RoomBoardProps {
   rooms: WorkRoom[];
+  /** Unanswered question cards by task group (the room shows the wait). */
+  pendingAskByGroup: ReadonlyMap<number, WorkRoomAsk>;
 }
 
-export function RoomBoard({ rooms }: RoomBoardProps): React.JSX.Element {
+export function RoomBoard({
+  rooms,
+  pendingAskByGroup,
+}: RoomBoardProps): React.JSX.Element {
   return (
     <div className="imb-ws-board">
       {rooms.map((room) => (
-        <RoomCard key={room.chatId} room={room} />
+        <RoomCard
+          key={room.chatId}
+          room={room}
+          asked={pendingAskByGroup.get(room.chatId) ?? null}
+        />
       ))}
     </div>
   );
 }
 
-function RoomCard({ room }: { room: WorkRoom }): React.JSX.Element {
+function RoomCard({
+  room,
+  asked,
+}: {
+  room: WorkRoom;
+  asked: WorkRoomAsk | null;
+}): React.JSX.Element {
   const working = room.members.filter((member) => member.running).length;
   const bubbles = new Map(
     room.bubbles.map((bubble) => [bubble.employeeId, bubble] as const),
@@ -67,6 +82,7 @@ function RoomCard({ room }: { room: WorkRoom }): React.JSX.Element {
               className={cls(
                 "imb-ws-card-person",
                 member.running && "imb-is-working",
+                member.orchestrator && asked !== null && "imb-is-waiting",
               )}
             >
               <EmployeeAvatar employeeId={member.employeeId} size={22} />
@@ -80,6 +96,8 @@ function RoomCard({ room }: { room: WorkRoom }): React.JSX.Element {
                   />
                 ) : member.running ? (
                   t("Working…")
+                ) : member.orchestrator && asked !== null ? (
+                  t("Waiting for the boss to decide…")
                 ) : (
                   ""
                 )}

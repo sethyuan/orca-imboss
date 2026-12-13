@@ -196,7 +196,8 @@ function isDocumentVisible(): boolean {
 }
 
 export function ChatModule(): React.JSX.Element {
-  const { data, focusChatId, resyncEpoch, chatComments } = useApp();
+  const { data, focusChatId, resyncEpoch, chatComments, pendingMessageReveal } =
+    useApp();
   const [selectedId, setSelectedId] = useState<number | null>(
     // Restore the chat selected before this module was unmounted.
     () => appStore.activeRootChatId,
@@ -1501,6 +1502,26 @@ export function ChatModule(): React.JSX.Element {
     },
     [jumpToMessage],
   );
+
+  /**
+   * Land on a message another view asked for (the work-status board's waiting
+   * bubble points at a question card to answer).
+   *
+   * The request is dropped as soon as it is used, and it is only used once the
+   * target chat is the selected one *and* its messages are loaded — before that
+   * there is no row to land on.
+   */
+  useEffect(() => {
+    if (pendingMessageReveal === null) return;
+    if (pendingMessageReveal.chatId !== selectedId) return;
+    if (
+      !messages.some((message) => message.id === pendingMessageReveal.messageId)
+    )
+      return;
+    const { messageId } = pendingMessageReveal;
+    appStore.pendingMessageReveal = null;
+    jumpToMessage(messageId);
+  }, [pendingMessageReveal, selectedId, messages, jumpToMessage]);
 
   const handleSend = useCallback(
     async (

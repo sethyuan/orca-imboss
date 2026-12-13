@@ -8,6 +8,7 @@ import {
 } from "@shared/constants/work-status";
 import type {
   WorkRoom,
+  WorkRoomAsk,
   WorkRoomBubble,
   WorkRoomMember,
   WorkRoomsPayload,
@@ -17,7 +18,9 @@ import * as dbEmployees from "./db/employees";
 import {
   listLatestNotifyBySender,
   listLatestProgressByGroup,
+  listPendingAsks,
   listRoomChatCandidates,
+  type RoomAskRow,
   type RoomBubbleRow,
 } from "./db/work-status";
 import {
@@ -153,6 +156,16 @@ function toBubbles(rows: RoomBubbleRow[]): WorkRoomBubble[] {
   return bubbles;
 }
 
+/** The cards the assistant is still waiting on, as the payload carries them. */
+function toPendingAsks(rows: RoomAskRow[]): WorkRoomAsk[] {
+  return rows.map((row) => ({
+    groupChatId: row.groupChatId,
+    chatId: row.chatId,
+    messageId: row.messageId,
+    at: row.at,
+  }));
+}
+
 /**
  * Build the full snapshot.
  *
@@ -243,5 +256,6 @@ export function readWorkRooms(
   return {
     rooms: rooms.slice(0, MAX_WORK_ROOMS).reverse(),
     truncated,
+    pendingAsks: toPendingAsks(listPendingAsks()),
   };
 }

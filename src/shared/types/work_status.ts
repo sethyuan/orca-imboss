@@ -77,6 +77,29 @@ export interface WorkRoomsPayload {
   rooms: WorkRoom[];
   /** More in-progress task groups exist than were returned. */
   truncated: boolean;
+  /**
+   * Question cards the assistant is still waiting on, keyed by the task group they
+   * report on (see `WorkRoomAsk`). Deliberately **not** part of a room: a wait lasts
+   * longer than the room it is shown in, and the renderer keeps a finished room on
+   * the board for a while (`linger.ts`), so the fact has to arrive with every
+   * snapshot instead of riding on the room that may not be in it any more.
+   */
+  pendingAsks: WorkRoomAsk[];
+}
+
+/**
+ * One unanswered question card: the assistant posted it and the boss has not
+ * answered yet, so the room of `groupChatId` shows "waiting for the boss".
+ */
+export interface WorkRoomAsk {
+  /** The task group this card reports on — the room the wait is shown in. */
+  groupChatId: number;
+  /** The chat the card lives in (usually the boss's chat): where a click lands. */
+  chatId: number;
+  /** The `ask` message to reveal. */
+  messageId: number;
+  /** UNIX timestamp in seconds. */
+  at: number;
 }
 
 /**

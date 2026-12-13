@@ -244,6 +244,16 @@ export const appStore = proxy({
   // notification click). Cleared once consumed.
   focusChatId: null as number | null,
 
+  // Pending "land on this message" request: the thread view that renders
+  // `chatId` scrolls to (and flashes) `messageId` once it is loaded, then clears
+  // it. One-shot, like `focusChatId` — set by callers outside a thread (the
+  // work-status board's "waiting for the boss" bubble, which points at the
+  // question card to answer).
+  pendingMessageReveal: null as {
+    chatId: number;
+    messageId: number;
+  } | null,
+
   // Pending "land the caret in this chat's composer" request (set right after a
   // brand-new chat was created from outside the chat module, e.g. the employees
   // module's "New chat"). One-shot: the chat module consumes it together with
@@ -894,6 +904,12 @@ export const appStore = proxy({
       appStore.focusChatId = null;
     }
     if (
+      appStore.pendingMessageReveal !== null &&
+      deleted.has(appStore.pendingMessageReveal.chatId)
+    ) {
+      appStore.pendingMessageReveal = null;
+    }
+    if (
       appStore.pendingComposerFocus !== null &&
       deleted.has(appStore.pendingComposerFocus)
     ) {
@@ -1270,6 +1286,30 @@ export const appStore = proxy({
     }
     appStore.activeChatId = id;
     appStore.module = "group-chat";
+  },
+
+  /**
+   * Open a conversation **at one of its messages**: the same route as
+   * `openConversationById` (a root chat lands in the Chat module, a task group
+   * opens as a Nav entry), plus a one-shot request for the thread view to scroll
+   * to that row and flash it.
+   *
+   * The target is written before the module switches: the view is mounted by the
+   * switch and reads the request on its first render, so there is no window where
+   * the request is lost. The view clears it after landing.
+   */
+  async openConversationAtMessage(
+    chatId: number,
+    messageId: number,
+  ): Promise<boolean> {
+    if (!Number.isSafeInteger(chatId) || chatId <= 0) return false;
+    if (!Number.isSafeInteger(messageId) || messageId <= 0) return false;
+    const summary = await imb.chats.summary(chatId);
+    if (summary === null) return false;
+    appStore.pendingMessageReveal = { chatId, messageId };
+    if (summary.fromChatId === null) await appStore.focusChat(summary.id);
+    else appStore.openChat(summary);
+    return true;
   },
 
   /**

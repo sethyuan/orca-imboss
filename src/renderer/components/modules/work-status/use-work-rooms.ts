@@ -1,5 +1,5 @@
 import { ROOM_LINGER_MS } from "@shared/constants/work-status";
-import type { WorkRoom, WorkRoomsPayload } from "@shared/types";
+import type { WorkRoom, WorkRoomAsk, WorkRoomsPayload } from "@shared/types";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type LingeringRoom, mergeRoomsWithLinger } from "./linger";
@@ -25,6 +25,8 @@ import { orderByFirstSeen, type RoomOrderState } from "./room-order";
 
 export interface WorkRoomsState {
   rooms: WorkRoomsPayload["rooms"];
+  /** Unanswered question cards, straight from the newest snapshot. */
+  pendingAsks: WorkRoomAsk[];
   truncated: boolean;
   loading: boolean;
   error: string | null;
@@ -34,6 +36,7 @@ export interface WorkRoomsState {
 
 const EMPTY: WorkRoomsState = {
   rooms: [],
+  pendingAsks: [],
   truncated: false,
   loading: false,
   error: null,
@@ -50,6 +53,7 @@ export function useWorkRooms(active: boolean): WorkRoomsResult {
   const dirtyRef = useRef(true);
   const loadingRef = useRef(false);
   const snapshotRef = useRef<WorkRoom[]>([]);
+  const pendingAsksRef = useRef<WorkRoomAsk[]>([]);
   const truncatedRef = useRef(false);
   const lingeringRef = useRef<Map<number, LingeringRoom>>(new Map());
   const orderRef = useRef<RoomOrderState | undefined>(undefined);
@@ -78,6 +82,7 @@ export function useWorkRooms(active: boolean): WorkRoomsResult {
     setState((previous) => ({
       ...previous,
       rooms: ordered.rooms,
+      pendingAsks: pendingAsksRef.current,
       truncated: truncatedRef.current,
     }));
     if (merged.nextExpiryInMs !== null) {
@@ -111,6 +116,7 @@ export function useWorkRooms(active: boolean): WorkRoomsResult {
       .rooms()
       .then((payload) => {
         snapshotRef.current = payload.rooms;
+        pendingAsksRef.current = payload.pendingAsks;
         truncatedRef.current = payload.truncated;
         liveAtRef.current = Date.now();
         apply(liveAtRef.current);

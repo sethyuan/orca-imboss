@@ -10,8 +10,10 @@ import {
   restProgress,
   setBubble,
   setRunning,
+  setWaiting,
   tick,
   type EmployeeView,
+  type WaitingAsk,
 } from "../../src/renderer/components/modules/work-status/state-machine";
 
 /**
@@ -30,8 +32,11 @@ import {
 const random = (): number => 0.5;
 
 function idle(now = 0): EmployeeView {
-  return createView(7, 3, false, null, now, random);
+  return createView(7, 3, false, null, null, now, random);
 }
+
+/** A question card the assistant is waiting on (the boss's chat, one message). */
+const ASK: WaitingAsk = { chatId: 5, messageId: 77 };
 
 /** Drive `view` to the first frame of a rest animation. */
 function resting(now = 0): { view: EmployeeView; startedAt: number } {
@@ -43,36 +48,52 @@ function resting(now = 0): { view: EmployeeView; startedAt: number } {
 }
 
 test("a running employee shows the working bubble", () => {
-  const view = createView(7, 3, true, null, 0, random);
+  const view = createView(7, 3, true, null, null, 0, random);
   expect(view.phase).toBe("working");
-  expect(bubbleOf(view)).toEqual({ kind: "working" });
+  expect(bubbleOf(view)).toEqual({
+    kind: "working",
+    content: "",
+    ask: null,
+  });
   expect(bubbleOf(setRunning(view, false, 0, random))).toBeNull();
 });
 
 test("a message bubble falls back after its window (no real waiting)", () => {
   const message = { messageId: 41, content: "the migration is in" };
-  let view = createView(7, 3, true, message, 0, random);
-  expect(bubbleOf(view)).toEqual({ kind: "message", content: message.content });
+  let view = createView(7, 3, true, message, null, 0, random);
+  expect(bubbleOf(view)).toEqual({
+    kind: "message",
+    content: message.content,
+    ask: null,
+  });
 
   // One millisecond short of the window it is still up…
   view = tick(view, BUBBLE_DISMISS_MS - 1, random);
-  expect(bubbleOf(view)).toEqual({ kind: "message", content: message.content });
+  expect(bubbleOf(view)).toEqual({
+    kind: "message",
+    content: message.content,
+    ask: null,
+  });
 
   // …and at the window it falls back to the *current* state, which is "working"
   // because this employee is still running.
   view = tick(view, BUBBLE_DISMISS_MS, random);
   expect(view.message).toBeNull();
-  expect(bubbleOf(view)).toEqual({ kind: "working" });
+  expect(bubbleOf(view)).toEqual({
+    kind: "working",
+    content: "",
+    ask: null,
+  });
 
   // The same message keeps arriving from every snapshot re-read; it must not
   // resurrect the bubble that already had its window.
   const again = setBubble(view, message, BUBBLE_DISMISS_MS + 10, random);
-  expect(bubbleOf(again)).toEqual({ kind: "working" });
+  expect(bubbleOf(again)).toEqual({ kind: "working", content: "", ask: null });
 });
 
 test("after its window the bubble falls back to idle when the employee is not running", () => {
   const message = { messageId: 42, content: "done for now" };
-  const view = createView(7, 3, false, message, 0, random);
+  const view = createView(7, 3, false, message, null, 0, random);
   const expired = tick(view, BUBBLE_DISMISS_MS, random);
   expect(expired.phase).toBe("idle");
   expect(bubbleOf(expired)).toBeNull();
@@ -81,15 +102,23 @@ test("after its window the bubble falls back to idle when the employee is not ru
 test("only the newest message is shown, and it restarts the window", () => {
   const first = { messageId: 41, content: "first" };
   const second = { messageId: 42, content: "second" };
-  let view = createView(7, 3, false, first, 0, random);
+  let view = createView(7, 3, false, first, null, 0, random);
 
   // A second message arrives 5s in: it replaces the first instead of queueing.
   view = setBubble(view, second, 5_000, random);
-  expect(bubbleOf(view)).toEqual({ kind: "message", content: "second" });
+  expect(bubbleOf(view)).toEqual({
+    kind: "message",
+    content: "second",
+    ask: null,
+  });
 
   // The first message's original deadline has passed, the new one has not.
   view = tick(view, BUBBLE_DISMISS_MS + 1, random);
-  expect(bubbleOf(view)).toEqual({ kind: "message", content: "second" });
+  expect(bubbleOf(view)).toEqual({
+    kind: "message",
+    content: "second",
+    ask: null,
+  });
 
   // 8s after it appeared, the second one goes.
   view = tick(view, 5_000 + BUBBLE_DISMISS_MS, random);
@@ -111,6 +140,7 @@ test("a message that arrives during a rest animation waits, then gets its full w
   expect(bubbleOf(shown)).toEqual({
     kind: "message",
     content: message.content,
+    ask: null,
   });
 
   // …and its clock starts *then*, not when it arrived.
@@ -122,7 +152,7 @@ test("a message that arrives during a rest animation waits, then gets its full w
 
 test("a running change does not cut a message bubble short", () => {
   const message = { messageId: 41, content: "the migration is in" };
-  const view = createView(7, 3, false, message, 0, random);
+  const view = createView(7, 3, false, message, null, 0, random);
 
   // The employee starts working 100ms later: the bubble keeps its window (a
   // notification is not a state label) …
@@ -130,11 +160,14 @@ test("a running change does not cut a message bubble short", () => {
   expect(bubbleOf(running)).toEqual({
     kind: "message",
     content: message.content,
+    ask: null,
   });
 
   // … and only when the window ends does the view show the real state.
   expect(bubbleOf(tick(running, BUBBLE_DISMISS_MS, random))).toEqual({
     kind: "working",
+    content: "",
+    ask: null,
   });
 });
 
@@ -169,7 +202,11 @@ test("a rest animation is never cut short by new state", () => {
   // "working" (see the module doc), so that is what appears.
   const after = tick(current, endsAt, random);
   expect(after.phase).toBe("message");
-  expect(bubbleOf(after)).toEqual({ kind: "message", content: "woke someone" });
+  expect(bubbleOf(after)).toEqual({
+    kind: "message",
+    content: "woke someone",
+    ask: null,
+  });
   // The window starts when the bubble appears, not when the message arrived.
   expect(tick(after, endsAt + BUBBLE_DISMISS_MS - 1, random).phase).toBe(
     "message",
@@ -184,7 +221,11 @@ test("work that starts during a rest animation appears right after it", () => {
 
   const after = tick(working, working.restEndsAt, random);
   expect(after.phase).toBe("working");
-  expect(bubbleOf(after)).toEqual({ kind: "working" });
+  expect(bubbleOf(after)).toEqual({
+    kind: "working",
+    content: "",
+    ask: null,
+  });
 });
 
 test("an idle employee starts a rest animation only when the delay is over", () => {
@@ -222,6 +263,85 @@ test("rest progress runs from 0 to 1 across the animation", () => {
   expect(restProgress(view, startedAt + span)).toBe(1);
   // Not resting → no progress, whatever the clock says.
   expect(restProgress(idle(), 5000)).toBe(0);
+});
+
+test("a pending question card makes the assistant wait instead of idling", () => {
+  const view = createView(7, 0, false, null, ASK, 0, random);
+  expect(view.phase).toBe("waiting");
+  expect(bubbleOf(view)).toEqual({ kind: "waiting", content: "", ask: ASK });
+
+  // A wait does not expire and never turns into a rest animation: the board has
+  // to keep saying "blocked on the boss" for as long as that is true.
+  const later = tick(view, REST_IDLE_MAX_MS * 10, random);
+  expect(later.phase).toBe("waiting");
+  expect(later.rest).toBeNull();
+
+  // Answering the card drops the wait on the spot (and re-arms the idle rest).
+  const answered = setWaiting(view, null, 1_000, random);
+  expect(answered.phase).toBe("idle");
+  expect(bubbleOf(answered)).toBeNull();
+  expect(answered.nextRestAt).toBeGreaterThan(1_000);
+});
+
+test("working outranks waiting, and the wait is back when the run ends", () => {
+  const waiting = createView(7, 0, false, null, ASK, 0, random);
+  // The assistant is running again (the boss typed something): work wins…
+  const running = setRunning(waiting, true, 10, random);
+  expect(running.phase).toBe("working");
+  expect(bubbleOf(running)).toEqual({
+    kind: "working",
+    content: "",
+    ask: null,
+  });
+  // …but the unanswered card is still remembered.
+  expect(running.waiting).toEqual(ASK);
+
+  // The run ends and the card is still unanswered: back to waiting, not to idle.
+  const settled = setRunning(running, false, 20, random);
+  expect(settled.phase).toBe("waiting");
+  expect(bubbleOf(settled)).toEqual({ kind: "waiting", content: "", ask: ASK });
+});
+
+test("a message bubble outranks the wait, which is where it falls back to", () => {
+  const waiting = createView(7, 0, false, null, ASK, 0, random);
+  const message = { messageId: 41, content: "status note" };
+  const bubbling = setBubble(waiting, message, 0, random);
+  expect(bubbling.phase).toBe("message");
+  expect(bubbleOf(bubbling)).toEqual({
+    kind: "message",
+    content: message.content,
+    ask: null,
+  });
+
+  // The window ends → the wait is what the employee is actually doing.
+  const after = tick(bubbling, BUBBLE_DISMISS_MS, random);
+  expect(after.phase).toBe("waiting");
+  expect(bubbleOf(after)).toEqual({ kind: "waiting", content: "", ask: ASK });
+});
+
+test("a card that arrives during a rest animation waits for the animation", () => {
+  const { view, startedAt } = resting();
+  const asked = setWaiting(view, ASK, startedAt + 100, random);
+  expect(asked.phase).toBe("resting");
+  expect(asked.waiting).toEqual(ASK);
+  expect(bubbleOf(asked)).toBeNull();
+
+  const after = tick(asked, asked.restEndsAt, random);
+  expect(after.phase).toBe("waiting");
+  expect(bubbleOf(after)).toEqual({ kind: "waiting", content: "", ask: ASK });
+});
+
+test("a newer card replaces the older one without restarting anything", () => {
+  const first = createView(7, 0, false, null, ASK, 0, random);
+  const newer = { chatId: ASK.chatId, messageId: 78 };
+  const replaced = setWaiting(first, newer, 0, random);
+  expect(bubbleOf(replaced)).toEqual({
+    kind: "waiting",
+    content: "",
+    ask: newer,
+  });
+  // The same card arriving again from the constant snapshot re-read is a no-op.
+  expect(setWaiting(replaced, { ...newer }, 0, random)).toBe(replaced);
 });
 
 test("the hover chip sits to the employee's left, and flips at the edge", () => {

@@ -148,20 +148,33 @@ export function appendProgressCard(
  */
 export function seedAskMessage(
   dataRoot: string,
-  input: { chatId: number; text: string },
+  input: {
+    chatId: number;
+    text: string;
+    /**
+     * Task group the card reports on — what `imb_ask` writes when the assistant
+     * asks about a group from the boss's chat (`steps.chatId`, the same link a
+     * progress card uses). This is what makes the work-status board show the wait
+     * in *that* room.
+     */
+    groupChatId?: number;
+  },
 ): number {
   const db = new Database(join(dataRoot, "db", "imboss.db"));
   try {
     const result = db
       .prepare(
-        "INSERT INTO messages (chat_id, sender_employee_id, kind, content, created_at) " +
-          "VALUES (?, 0, 'ask', ?, ?)",
+        "INSERT INTO messages (chat_id, sender_employee_id, kind, content, steps, created_at) " +
+          "VALUES (?, 0, 'ask', ?, ?, ?)",
       )
       .run(
         input.chatId,
         JSON.stringify({
           questions: [{ id: "q1", text: input.text, type: "free" }],
         }),
+        input.groupChatId === undefined
+          ? null
+          : JSON.stringify({ chatId: input.groupChatId }),
         nowSeconds(),
       );
     return Number(result.lastInsertRowid);

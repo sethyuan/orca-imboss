@@ -1,5 +1,5 @@
 import { t } from "@shared/l10n";
-import type { WorkRoom, WorkRoomsPayload } from "@shared/types";
+import type { WorkRoom, WorkRoomAsk, WorkRoomsPayload } from "@shared/types";
 import { employeeAvatarSrc } from "../../../employee-avatar/avatar-src";
 import {
   AmbientLight,
@@ -30,7 +30,12 @@ import {
   sharedGeometrySet,
 } from "./art";
 import { CameraRig } from "./camera";
-import { HudLayer, type HudBubble, type HudRoomLabel } from "./hud";
+import {
+  HudLayer,
+  type HudBubble,
+  type HudBubbleContent,
+  type HudRoomLabel,
+} from "./hud";
 import { buildRoom, roomSignature, type RoomHandle } from "./room";
 import { ScreenTextureCache } from "./screen-texture";
 import {
@@ -39,6 +44,7 @@ import {
   restProgress,
   setBubble,
   setRunning,
+  setWaiting,
   tick,
   viewKey,
   type EmployeeView,
@@ -80,7 +86,7 @@ export interface StageCallbacks {
   onBubbleTarget(
     key: string,
     element: HTMLElement | null,
-    content: { kind: "working" | "message"; content: string } | null,
+    content: HudBubbleContent | null,
   ): void;
   openRoom(chatId: number): void;
   openSession(chatId: number, employeeId: number): void;
@@ -320,6 +326,8 @@ export function createWorkStatusStage(
   >();
 
   let rooms: WorkRoom[] = [];
+  /** Unanswered question cards by task group (the room that shows the wait). */
+  let pendingAsks = new Map<number, WorkRoomAsk>();
   let active = false;
   let focusedChatId: number | null = null;
   let hoverRoomId: number | null = null;
@@ -563,6 +571,15 @@ export function createWorkStatusStage(
         if (isNew && bubble !== null) {
           baseline.set(member.employeeId, bubble.messageId);
         }
+        // Only the assistant can ask the boss, and the card is about the room's
+        // group, so the wait belongs to the orchestrator's bubble.
+        const ask = member.orchestrator
+          ? (pendingAsks.get(room.chatId) ?? null)
+          : null;
+        const waiting =
+          ask === null
+            ? null
+            : { chatId: ask.chatId, messageId: ask.messageId };
         const existing = views.get(key);
         if (existing === undefined) {
           views.set(
@@ -572,13 +589,14 @@ export function createWorkStatusStage(
               member.employeeId,
               member.running,
               message,
+              waiting,
               now,
             ),
           );
           continue;
         }
         const next = setBubble(
-          setRunning(existing, member.running, now),
+          setWaiting(setRunning(existing, member.running, now), waiting, now),
           message,
           now,
         );
@@ -665,7 +683,8 @@ export function createWorkStatusStage(
         bubbles.push({
           key,
           kind: bubble.kind,
-          content: bubble.content ?? "",
+          content: bubble.content,
+          ask: bubble.ask,
           // A clone per bubble: the HUD keeps the anchor across frames, and the
           // shared `worldAnchor` is overwritten by the next seat.
           anchor: worldAnchor.clone(),
@@ -1242,6 +1261,9 @@ export function createWorkStatusStage(
   return {
     setRooms(payload: WorkRoomsPayload): void {
       rooms = payload.rooms;
+      pendingAsks = new Map(
+        payload.pendingAsks.map((ask) => [ask.groupChatId, ask] as const),
+      );
       syncRooms();
     },
     setTheme(next: boolean): void {

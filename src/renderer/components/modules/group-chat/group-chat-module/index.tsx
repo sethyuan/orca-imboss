@@ -20,7 +20,11 @@ import { shouldShowTimeSeparator } from "../../chat/relative-time";
 import "../../chat/thread.css";
 import { ThreadFindBar } from "../../chat/thread-find";
 import { useThreadFind } from "../../chat/thread-find/use-thread-find";
-import { PIN_THRESHOLD, prefersReducedMotion } from "../../chat/thread-scroll";
+import {
+  PIN_THRESHOLD,
+  prefersReducedMotion,
+  scrollThreadToRow,
+} from "../../chat/thread-scroll";
 import { TimeSeparator } from "../../chat/time-separator";
 import "./index.css";
 
@@ -132,7 +136,7 @@ function useRootChat(groupChatId: number): {
 export function GroupChatModule({
   chatId,
 }: GroupChatModuleProps): React.JSX.Element {
-  const { openedItems } = useApp();
+  const { openedItems, pendingMessageReveal } = useApp();
   const [messages, setMessages] = useState<Message[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [scroll, setScroll] = useState<ScrollAvailability>(NO_SCROLL);
@@ -300,6 +304,36 @@ export function GroupChatModule({
     threadRef,
     onBeforeJump: handleFindJump,
   });
+
+  /**
+   * Land on a message another view asked for (the work-status board's waiting
+   * bubble points at a question card to answer). A group chat is a Nav entry, so
+   * the request arrives with the view already open; it waits until this chat's
+   * messages are loaded, lands, and drops itself.
+   */
+  useEffect(() => {
+    if (pendingMessageReveal === null) return;
+    if (pendingMessageReveal.chatId !== chatId) return;
+    const { messageId } = pendingMessageReveal;
+    if (!messages.some((message) => message.id === messageId)) return;
+    const el = threadRef.current;
+    // The id is interpolated into a selector, so it is validated first (every
+    // stored id is a safe integer).
+    const row =
+      el === null || !Number.isSafeInteger(messageId)
+        ? null
+        : el.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
+    if (el === null || row === null) return;
+    appStore.pendingMessageReveal = null;
+    pinnedRef.current = false;
+    scrollThreadToRow(el, row, {
+      align: "center",
+      beforeScroll: (target) => {
+        groupChatScrollStore.set(chatId, { scrollTop: target, pinned: false });
+      },
+      flash: row,
+    });
+  }, [pendingMessageReveal, chatId, messages]);
 
   const content = (
     <>

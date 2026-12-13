@@ -14,6 +14,11 @@
  *    newer message from the same employee replaces it and restarts that clock —
  *    messages are never queued one after another.
  *
+ * On top of those, an employee can be **blocked on the boss**: the assistant
+ * posted a question card and the boss has not answered it yet (`waiting`). That
+ * outranks being idle (it is a state worth reading off the board, so it must not
+ * turn into a coffee break) but not working or a live message bubble.
+ *
  * The module is pure and clock-free (every function takes `now`) so the rules can
  * be reasoned about — and tested — without a renderer, a canvas or a timer.
  */
@@ -49,15 +54,36 @@ export interface BubbleMessage {
   content: string;
 }
 
+/**
+ * The question card the employee is waiting on: the chat it lives in and the
+ * message to land on when the bubble is clicked. Carried through the state
+ * machine only so the bubble knows where it points.
+ */
+export interface WaitingAsk {
+  chatId: number;
+  messageId: number;
+}
+
 /** What is on the employee's head right now. */
-export type BubbleKind = "working" | "message";
+export type BubbleKind = "working" | "message" | "waiting";
+
+/** One bubble's description: what to draw, and where a waiting one points. */
+export interface BubbleContent {
+  kind: BubbleKind;
+  /** Markdown body (`message` bubbles only). */
+  content: string;
+  /** The unanswered card (`waiting` bubbles only). */
+  ask: WaitingAsk | null;
+}
 
 export interface EmployeeView {
   readonly chatId: number;
   readonly employeeId: number;
   readonly running: boolean;
-  readonly phase: "idle" | "working" | "message" | "resting";
+  readonly phase: "idle" | "working" | "message" | "waiting" | "resting";
   readonly message: BubbleMessage | null;
+  /** The unanswered question card this employee is blocked on, or `null`. */
+  readonly waiting: WaitingAsk | null;
   /**
    * The message bubble this employee already had on the wall and lost (it timed
    * out). Snapshots are re-read constantly, so the same message keeps arriving;
@@ -95,13 +121,24 @@ function pickRest(random: Random, previous: RestKind | null): RestKind {
   return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))]!;
 }
 
-/** `message` outranks `working` outranks `idle` — see the module doc. */
+/**
+ * `message` outranks `working`, which outranks `waiting` (the employee is blocked
+ * on the boss), which outranks `idle` — see the module doc.
+ */
 function settledPhase(
   running: boolean,
   message: BubbleMessage | null,
+  waiting: WaitingAsk | null,
 ): EmployeeView["phase"] {
   if (message !== null) return "message";
-  return running ? "working" : "idle";
+  if (running) return "working";
+  return waiting === null ? "idle" : "waiting";
+}
+
+/** Same card (or both gone)? The ids are the identity — the object is per snapshot. */
+function sameAsk(a: WaitingAsk | null, b: WaitingAsk | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.chatId === b.chatId && a.messageId === b.messageId;
 }
 
 function withSchedule(
@@ -122,10 +159,11 @@ export function createView(
   employeeId: number,
   running: boolean,
   message: BubbleMessage | null,
+  waiting: WaitingAsk | null,
   now: number,
   random: Random = Math.random,
 ): EmployeeView {
-  const phase = settledPhase(running, message);
+  const phase = settledPhase(running, message, waiting);
   return withSchedule(
     {
       chatId,
@@ -133,6 +171,7 @@ export function createView(
       running,
       phase,
       message,
+      waiting,
       dismissedMessageId: null,
       messageExpiresAt: phase === "message" ? now + BUBBLE_DISMISS_MS : 0,
       rest: null,
@@ -141,6 +180,30 @@ export function createView(
       restEndsAt: 0,
       nextRestAt: Number.POSITIVE_INFINITY,
     },
+    now,
+    random,
+  );
+}
+
+/**
+ * The question card this employee is waiting on changed: `null` once the boss has
+ * answered it (or the card is gone), the card itself while it is unanswered.
+ *
+ * Only records the fact and re-settles the phase — a running employee keeps
+ * working, a live message bubble keeps its clock, and a rest animation is never
+ * cut short (the fallback when it ends already reads the new value).
+ */
+export function setWaiting(
+  view: EmployeeView,
+  waiting: WaitingAsk | null,
+  now: number,
+  random: Random = Math.random,
+): EmployeeView {
+  if (sameAsk(view.waiting, waiting)) return view;
+  const next: EmployeeView = { ...view, waiting };
+  if (view.phase === "resting" || view.phase === "message") return next;
+  return withSchedule(
+    { ...next, phase: settledPhase(view.running, null, waiting) },
     now,
     random,
   );
@@ -165,7 +228,7 @@ export function setRunning(
   const next: EmployeeView = { ...view, running };
   if (view.phase === "resting" || view.phase === "message") return next;
   return withSchedule(
-    { ...next, phase: settledPhase(running, view.message) },
+    { ...next, phase: settledPhase(running, view.message, view.waiting) },
     now,
     random,
   );
@@ -190,7 +253,7 @@ export function setBubble(
     const next: EmployeeView = { ...view, message: null, messageExpiresAt: 0 };
     if (view.phase === "resting") return next;
     return withSchedule(
-      { ...next, phase: settledPhase(view.running, null) },
+      { ...next, phase: settledPhase(view.running, null, view.waiting) },
       now,
       random,
     );
@@ -226,7 +289,7 @@ export function tick(
     if (now < view.restEndsAt) return view;
     // Animation over: apply whatever arrived while it was playing. A message that
     // waited gets its clock started now — when it actually becomes visible.
-    const phase = settledPhase(view.running, view.message);
+    const phase = settledPhase(view.running, view.message, view.waiting);
     return withSchedule(
       {
         ...view,
@@ -248,7 +311,7 @@ export function tick(
     return withSchedule(
       {
         ...view,
-        phase: settledPhase(view.running, null),
+        phase: settledPhase(view.running, null, view.waiting),
         message: null,
         messageExpiresAt: 0,
         dismissedMessageId: dismissed,
@@ -281,14 +344,17 @@ export function restProgress(view: EmployeeView, now: number): number {
 }
 
 /** The bubble this employee shows, or `null` for "nothing on the head". */
-export function bubbleOf(
-  view: EmployeeView,
-): { kind: BubbleKind; content?: string } | null {
+export function bubbleOf(view: EmployeeView): BubbleContent | null {
   if (view.phase === "resting") return null;
   if (view.phase === "message" && view.message !== null) {
-    return { kind: "message", content: view.message.content };
+    return { kind: "message", content: view.message.content, ask: null };
   }
-  if (view.phase === "working") return { kind: "working" };
+  if (view.phase === "working") {
+    return { kind: "working", content: "", ask: null };
+  }
+  if (view.phase === "waiting" && view.waiting !== null) {
+    return { kind: "waiting", content: "", ask: view.waiting };
+  }
   return null;
 }
 

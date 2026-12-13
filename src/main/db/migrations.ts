@@ -243,6 +243,20 @@ const MIGRATIONS: Array<(db: Database) => void> = [
         ON messages(chat_id, id) WHERE notify IS NOT NULL;
     `);
   },
+  // 10 — question cards and their answers: the work-status board shows "waiting for
+  // the boss" on the room whose group a card reports on, which means walking the
+  // `ask` rows newest-first and checking the `answer` rows that follow the card.
+  // Both scans get their own partial indexes, exactly like progress cards and
+  // notifying messages above, so the snapshot never touches the whole table.
+  (db) => {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_messages_ask
+        ON messages(id) WHERE kind = 'ask';
+
+      CREATE INDEX IF NOT EXISTS idx_messages_answer
+        ON messages(chat_id, id) WHERE kind = 'answer';
+    `);
+  },
 ];
 
 export function migrate(db: Database): void {

@@ -54,6 +54,14 @@ export interface RoomBubbleRow {
   at: number;
 }
 
+/** The newest unanswered question card of one task group. */
+export interface RoomAskRow {
+  chatId: number;
+  groupChatId: number;
+  messageId: number;
+  at: number;
+}
+
 interface RoomChatRaw {
   id: number;
   title: string;
@@ -229,6 +237,96 @@ export function listLatestNotifyBySender(
         at: row.created_at,
       });
     }
+  }
+  return result;
+}
+
+/** Answers read per card when deciding whether it was replied to (a few at most). */
+const ANSWER_LOOKAHEAD = 50;
+
+/** Newest cards examined before giving up (the index bounds this; a safety cap). */
+const ASK_SCAN_LIMIT = 500;
+
+/**
+ * Does one `answer` row reply to the card `askId`?
+ *
+ * Same rule as the thread's pairing (`renderer/.../chat/ask-answer.ts`,
+ * `pairAskAnswers`): an explicit `askMessageId` is authoritative, and an `answer`
+ * written before that link existed claims the most recent card still unanswered —
+ * which, for the newest card of a chat, is that card. Unparsable payloads are not
+ * answers at all (the thread's parser drops them too).
+ */
+function answersAsk(content: string, askId: number): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return false;
+  }
+  const payload = parsed as Record<string, unknown>;
+  if (!Array.isArray(payload["answers"])) return false;
+  const linked = payload["askMessageId"];
+  if (typeof linked === "number") return linked === askId;
+  return true;
+}
+
+/**
+ * The question cards nobody answered yet, one per task group (its newest card —
+ * an older card of the same group never outlives it on the board).
+ *
+ * A card only counts when it names the group it reports on (written by `imb_ask`
+ * as the `steps` blob's `chatId`, the same link progress cards use): a card with
+ * no group — a question about the boss's chat itself — belongs to no room, and
+ * guessing one would put the wait on the wrong door. The group must still exist as
+ * a task group, so a card left behind by a deleted group never surfaces.
+ *
+ * A full walk of the `ask` rows is affordable (cards are rare — a handful in a
+ * chat's life) and bounded by `idx_messages_ask`.
+ */
+export function listPendingAsks(): RoomAskRow[] {
+  const db = getDB();
+  const cards = db
+    .prepare(
+      "SELECT id, chat_id, steps, content, created_at FROM messages " +
+        "WHERE kind = 'ask' ORDER BY id DESC LIMIT ?",
+    )
+    .all(ASK_SCAN_LIMIT) as Array<{
+    id: number;
+    chat_id: number;
+    steps: string | null;
+    content: string;
+    created_at: number;
+  }>;
+  const answers = db.prepare(
+    "SELECT content FROM messages " +
+      "WHERE chat_id = ? AND kind = 'answer' AND id > ? ORDER BY id LIMIT ?",
+  );
+  const groupExists = db.prepare(
+    "SELECT 1 FROM chats WHERE id = ? AND from_chat_id IS NOT NULL",
+  );
+
+  const result: RoomAskRow[] = [];
+  const claimed = new Set<number>();
+  for (const card of cards) {
+    const groupChatId = parseGroupChatId(card.steps);
+    if (groupChatId === null || claimed.has(groupChatId)) continue;
+    claimed.add(groupChatId);
+    if (groupExists.get(groupChatId) === undefined) continue;
+    const replies = answers.all(
+      card.chat_id,
+      card.id,
+      ANSWER_LOOKAHEAD,
+    ) as Array<{ content: string }>;
+    if (replies.some((reply) => answersAsk(reply.content, card.id))) continue;
+    result.push({
+      chatId: card.chat_id,
+      groupChatId,
+      messageId: card.id,
+      at: card.created_at,
+    });
   }
   return result;
 }
