@@ -57,7 +57,12 @@ jobs:
           APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
-        run: pnpm run build && npx electron-builder --publish always ${{ matrix.builderArgs }}
+        # `pnpm exec`, not `npx`: on windows-latest, `npx` failed to resolve the
+        # pnpm-installed electron-builder (`Cannot find module
+        # 'D:\a\orca-imboss\electron-builder\cli.js'`) while the same binary ran
+        # fine through pnpm (postinstall), so resolution goes through pnpm on
+        # every platform.
+        run: pnpm run build && pnpm exec electron-builder --publish always ${{ matrix.builderArgs }}
 
       # The remote backend zip is platform-independent (pure Node bundle, no
       # node_modules inside — better-sqlite3 is installed at deploy time), so a
