@@ -4,18 +4,19 @@ import { parseNumberArray } from "./json";
 import { parseGroupChatId, parseSteps } from "./message-payload";
 
 /**
- * Reads behind the work-status view (one task group = one room).
+ * Reads behind the work-status view (one room = one task group or one employee
+ * direct chat).
  *
  * Only the queries live here — the room snapshot also needs employee rows and
  * live run state, which belong to other layers; `main/work-status.ts` composes
  * the three.
  *
- * The candidate query is the one that keeps the board's promise ("every
- * in-progress task group"): the caller passes the chat ids that *can* be in
- * progress (an unfinished progress card, or a live run), so a busy history of
- * finished groups can never crowd a still-running one out of the snapshot. The
- * limits below only bound the transient payload, and whatever they drop is
- * reported as `truncated`.
+ * The candidate query is the one that keeps the board's promise ("every chat
+ * someone is working in right now"): the caller passes the chat ids that *can* be
+ * a room (a live run), plus the root chats of those runs, so a busy history can
+ * never crowd a still-running chat out of the snapshot. The limits below only
+ * bound the transient payload, and whatever they drop is reported as
+ * `truncated`.
  */
 
 /** SQLite's default limit on host parameters per statement is well above this. */
@@ -24,15 +25,17 @@ const CHUNK = 400;
 /** Rows fetched per chunk; far more than one board can show, so ordering is safe. */
 const ROW_LIMIT = 200;
 
-/** Bare chat row of a task group. */
+/** Bare chat row of a room: a task group or an employee direct chat. */
 export interface RoomChatRow {
   chatId: number;
   title: string;
   participants: number[];
-  /** UNIX seconds of the group's last message (or its creation, if none). */
+  /** UNIX seconds of the chat's last message (or its creation, if none). */
   lastMessageAt: number;
-  /** The conversation that spawned this group (its orchestration chat). */
+  /** The conversation that spawned this task group (its orchestration chat). */
   fromChatId: number | null;
+  /** The employee a direct chat belongs to; `null` for a task group. */
+  directEmployeeId: number | null;
 }
 
 /** Latest progress card observed for one task group. */
@@ -69,6 +72,7 @@ interface RoomChatRaw {
   last_message_at: number;
   created_at: number;
   from_chat_id: number | null;
+  direct_employee_id: number | null;
 }
 
 function chunk<T>(items: readonly T[], size: number): T[][] {
@@ -86,18 +90,23 @@ function toRoomChatRow(row: RoomChatRaw): RoomChatRow {
     participants: parseNumberArray(row.participants),
     lastMessageAt: row.last_message_at || row.created_at,
     fromChatId: row.from_chat_id,
+    directEmployeeId: row.direct_employee_id,
   };
 }
 
 /**
- * Task groups that may be in progress, newest-created first.
+ * Chats that may be a room, newest-created first: task groups and employee direct
+ * chats.
  *
- * - `candidateIds`: groups with an unfinished progress card, plus every chat
- *   with a live employee run in it;
+ * - `candidateIds`: every chat with a live employee run in it;
  * - `parentIds`: root chats with a live run — their groups are candidates too,
  *   because the assistant's own run happens in the root chat, not in the group.
  *
- * Newest first because the row limit must drop the *oldest* groups (the board keeps
+ * A direct chat is a root chat (`from_chat_id IS NULL`), so it can only arrive
+ * through `candidateIds`: it has no parent to fan out from, and the boss's
+ * conversation with the assistant is deliberately not a room.
+ *
+ * Newest first because the row limit must drop the *oldest* chats (the board keeps
  * its rooms in first-appearance order and the snapshot is that order's baseline, see
  * `main/work-status.ts`); `id` is the creation order — `chats.id` is AUTOINCREMENT, so
  * it is monotonic, while `created_at` only has second precision.
@@ -136,8 +145,9 @@ export function listRoomChatCandidates(
     }
     const fetched = getDB()
       .prepare(
-        "SELECT id, title, participants, last_message_at, created_at, from_chat_id " +
-          "FROM chats WHERE from_chat_id IS NOT NULL " +
+        "SELECT id, title, participants, last_message_at, created_at, from_chat_id, " +
+          "direct_employee_id " +
+          "FROM chats WHERE (from_chat_id IS NOT NULL OR direct_employee_id IS NOT NULL) " +
           `AND (${conditions.join(" OR ")}) ` +
           "ORDER BY id DESC LIMIT ?",
       )
@@ -232,6 +242,65 @@ export function listLatestNotifyBySender(
         chatId: row.chat_id,
         employeeId: row.sender_employee_id,
         messageId: row.id,
+        kind: row.kind || "text",
+        content: row.content,
+        at: row.created_at,
+      });
+    }
+  }
+  return result;
+}
+
+/** Latest message of one chat — a direct room's screen, and its bubble. */
+export interface RoomLatestRow {
+  chatId: number;
+  messageId: number;
+  /** Author, or `null` when the boss wrote it. */
+  employeeId: number | null;
+  kind: string;
+  content: string;
+  at: number;
+}
+
+/**
+ * The newest message of every given chat.
+ *
+ * Direct rooms need it twice: their screen shows what the conversation is on right
+ * now (a direct chat has no progress card), and that message becomes the
+ * employee's bubble when the employee wrote it. One grouped query rather than a
+ * newest-first scan, bounded by `idx_messages_chat_created`.
+ */
+export function listLatestMessageByChat(
+  chatIds: readonly number[],
+): RoomLatestRow[] {
+  const result: RoomLatestRow[] = [];
+  const ids = chatIds.filter((id) => Number.isSafeInteger(id) && id > 0);
+  for (const part of chunk(ids, CHUNK)) {
+    if (part.length === 0) continue;
+    const rows = getDB()
+      .prepare(
+        `SELECT m.id, m.chat_id, m.sender_employee_id, m.kind, m.content, m.created_at
+           FROM messages m
+           JOIN (
+             SELECT chat_id, MAX(id) AS max_id
+               FROM messages
+              WHERE chat_id IN (${part.map(() => "?").join(",")})
+              GROUP BY chat_id
+           ) latest ON latest.max_id = m.id`,
+      )
+      .all(...part) as Array<{
+      id: number;
+      chat_id: number;
+      sender_employee_id: number | null;
+      kind: string;
+      content: string;
+      created_at: number;
+    }>;
+    for (const row of rows) {
+      result.push({
+        chatId: row.chat_id,
+        messageId: row.id,
+        employeeId: row.sender_employee_id,
         kind: row.kind || "text",
         content: row.content,
         at: row.created_at,

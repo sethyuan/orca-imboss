@@ -13,8 +13,8 @@ import { ProgressCard } from "../chat/progress-card";
  * This is not only a safety net for machines without a usable GPU — it is also
  * the shape the E2E suite can assert on (a hidden window has no reliable WebGL),
  * and the shape a screen reader can read. It therefore has to carry the same
- * information as the rooms: which task groups are in progress, who is working,
- * what the progress screen says, and who last woke whom.
+ * information as the rooms: which chats are in progress (a task group or a direct
+ * chat), who is working, what the wall screen says, and who last woke whom.
  */
 
 export interface RoomBoardProps {
@@ -40,6 +40,17 @@ export function RoomBoard({
   );
 }
 
+/** The author of a direct room's newest message (the boss writes as "You"). */
+function latestAuthor(room: WorkRoom): string {
+  const latest = room.latestMessage;
+  if (latest === null) return "";
+  if (latest.employeeId === null) return t("You");
+  return (
+    room.members.find((member) => member.employeeId === latest.employeeId)
+      ?.name ?? ""
+  );
+}
+
 function RoomCard({
   room,
   asked,
@@ -57,6 +68,9 @@ function RoomCard({
   return (
     <article className="imb-ws-card" data-room={room.chatId}>
       <header className="imb-ws-card-head">
+        {room.kind === "direct" ? (
+          <span className="imb-ws-card-kind">{t("Direct chat")}</span>
+        ) : null}
         <button
           type="button"
           className="imb-ws-card-title"
@@ -107,7 +121,26 @@ function RoomCard({
         })}
       </div>
 
-      {room.progress !== null ? (
+      {room.kind === "direct" ? (
+        // A direct chat has no progress card: its body is the newest message, the
+        // same thing its room's wall screen shows.
+        <div className="imb-ws-card-latest">
+          {room.latestMessage === null ? (
+            t("No message yet")
+          ) : (
+            <>
+              <span className="imb-ws-card-latest-author">
+                {latestAuthor(room)}
+              </span>
+              <Markdown
+                content={room.latestMessage.content}
+                inline
+                resolveMention={resolveMention}
+              />
+            </>
+          )}
+        </div>
+      ) : room.progress !== null ? (
         <ProgressCard
           title={room.progress.title}
           steps={room.progress.steps}

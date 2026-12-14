@@ -38,8 +38,12 @@ import {
 import { createFigure, type Figure } from "./figure";
 
 /**
- * One task group as a room: the diorama shell (floor, two walls), the
- * progress screen, the orchestrator's desk and the meeting table with its seats.
+ * One room of the board: the diorama shell (floor, two walls), the screen, the
+ * orchestrator's desk and the meeting table with its seats.
+ *
+ * A room stands for a task group or for the boss's direct chat with one employee
+ * (`WorkRoom.kind`). The only structural difference is the desk: a direct chat has
+ * no orchestrator, so its room has no desk and its employee sits at the table alone.
  *
  * The room is rebuilt from scratch when its roster changes (people are seated in a
  * fixed order, so a joiner would otherwise have to shuffle everyone). Rebuilds are
@@ -148,6 +152,8 @@ export function buildRoom(
   const pickTargets: Object3D[] = [];
   const screenTargets: Object3D[] = [];
   const figures: Figure[] = [];
+  const orchestrator =
+    room.members.find((member) => member.orchestrator) ?? null;
 
   // ── shell ────────────────────────────────────────────────────────────────
   // A cut-open box: two walls (back and left — the camera looks in from the
@@ -333,91 +339,96 @@ export function buildRoom(
   }
 
   // ── the orchestrator's desk ──────────────────────────────────────────────
+  // A direct room has no orchestrator: the boss's one-to-one conversation involves
+  // no assistant, so the employee sits at the table alone and the room keeps no desk.
   const desk = LAYOUT.assistantDesk;
-  const desktop = new Mesh(geometry.rounded.deskTop, materials.deskTop);
-  desktop.position.set(0, desk.height, desk.z);
-  group.add(desktop);
-  pickTargets.push(desktop);
+  let deskMug: Mesh | null = null;
+  if (orchestrator !== null) {
+    const desktop = new Mesh(geometry.rounded.deskTop, materials.deskTop);
+    desktop.position.set(0, desk.height, desk.z);
+    group.add(desktop);
+    pickTargets.push(desktop);
 
-  // A panel-end desk: two side panels and a modesty board, all in the dark walnut
-  // of the top, so it reads as one piece of furniture from every angle.
-  const deskBody = sharedMesh(geometry, "desk:body", materials.desk, [
-    ...[-1, 1].map((side) => ({
-      geometry: geometry.rounded.deskPanel,
-      placement: {
-        position: [
-          side * (desk.width / 2 - 0.18),
-          (desk.height - 0.08) / 2,
-          desk.z,
-        ] as const,
+    // A panel-end desk: two side panels and a modesty board, all in the dark walnut
+    // of the top, so it reads as one piece of furniture from every angle.
+    const deskBody = sharedMesh(geometry, "desk:body", materials.desk, [
+      ...[-1, 1].map((side) => ({
+        geometry: geometry.rounded.deskPanel,
+        placement: {
+          position: [
+            side * (desk.width / 2 - 0.18),
+            (desk.height - 0.08) / 2,
+            desk.z,
+          ] as const,
+        },
+      })),
+      {
+        geometry: geometry.rounded.deskModesty,
+        placement: {
+          position: [
+            0,
+            desk.height - 0.42,
+            desk.z - desk.depth / 2 + 0.22,
+          ] as const,
+        },
       },
-    })),
-    {
-      geometry: geometry.rounded.deskModesty,
-      placement: {
-        position: [
-          0,
-          desk.height - 0.42,
-          desk.z - desk.depth / 2 + 0.22,
-        ] as const,
-      },
-    },
-  ]);
-  if (deskBody !== null) group.add(deskBody);
+    ]);
+    if (deskBody !== null) group.add(deskBody);
 
-  const deskTopY = desk.height + 0.08;
-  const deskLaptop = buildLaptop(geometry, materials);
-  // The screen faces whoever uses it: the assistant sits behind the desk (at -z of
-  // the laptop), so the laptop is turned 180° from its default (+z) orientation.
-  deskLaptop.position.set(0, deskTopY, desk.z);
-  deskLaptop.rotation.y = Math.PI;
-  group.add(deskLaptop);
+    const deskTopY = desk.height + 0.08;
+    const deskLaptop = buildLaptop(geometry, materials);
+    // The screen faces whoever uses it: the assistant sits behind the desk (at -z of
+    // the laptop), so the laptop is turned 180° from its default (+z) orientation.
+    deskLaptop.position.set(0, deskTopY, desk.z);
+    deskLaptop.rotation.y = Math.PI;
+    group.add(deskLaptop);
 
-  // Paper notepad + pen on the *right* end of the desk (the boss moved them across
-  // and turned them around), with a red cover so they read as a notebook rather
-  // than as another wooden pad.
-  const deskNotepad = buildNotepad(
-    geometry,
-    materials.notepad,
-    materials.metal,
-  );
-  deskNotepad.forEach((part, index) => {
-    part.position.set(
-      // Toward the desk's right corner *and* back toward the assistant's edge.
-      index === 0 ? desk.width / 2 - 0.6 : desk.width / 2 - 0.95,
-      deskTopY + 0.012 + (index === 0 ? 0 : 0.05),
-      desk.z - 0.35,
+    // Paper notepad + pen on the *right* end of the desk (the boss moved them across
+    // and turned them around), with a red cover so they read as a notebook rather
+    // than as another wooden pad.
+    const deskNotepad = buildNotepad(
+      geometry,
+      materials.notepad,
+      materials.metal,
     );
-    // Turned round to face the assistant behind the desk, with a slight skew so it does
-    // not look machine-aligned.
-    part.rotation.y = Math.PI - 0.18;
-  });
-  group.add(...deskNotepad);
+    deskNotepad.forEach((part, index) => {
+      part.position.set(
+        // Toward the desk's right corner *and* back toward the assistant's edge.
+        index === 0 ? desk.width / 2 - 0.6 : desk.width / 2 - 0.95,
+        deskTopY + 0.012 + (index === 0 ? 0 : 0.05),
+        desk.z - 0.35,
+      );
+      // Turned round to face the assistant behind the desk, with a slight skew so it does
+      // not look machine-aligned.
+      part.rotation.y = Math.PI - 0.18;
+    });
+    group.add(...deskNotepad);
 
-  const deskMug = buildMug(geometry, materials.mug);
-  deskMug.position.set(desk.width / 2 - 0.7, deskTopY, desk.z + 0.2);
-  deskMug.visible = false;
-  group.add(deskMug);
+    deskMug = buildMug(geometry, materials.mug);
+    deskMug.position.set(desk.width / 2 - 0.7, deskTopY, desk.z + 0.2);
+    deskMug.visible = false;
+    group.add(deskMug);
 
-  // A potted sunflower on the desk — a different object from the floor plants.
-  const deskFlower = buildSunflower(geometry, materials);
-  for (const part of deskFlower) {
-    // Moved into the corner the notepad used to sit in, clear of its new place.
-    part.position.x += -desk.width / 2 + 0.55;
-    part.position.z += desk.z + 0.35;
-    part.position.y += deskTopY;
+    // A potted sunflower on the desk — a different object from the floor plants.
+    const deskFlower = buildSunflower(geometry, materials);
+    for (const part of deskFlower) {
+      // Moved into the corner the notepad used to sit in, clear of its new place.
+      part.position.x += -desk.width / 2 + 0.55;
+      part.position.z += desk.z + 0.35;
+      part.position.y += deskTopY;
+    }
+    group.add(...deskFlower);
+
+    const deskShadow = buildContactShadow(
+      geometry,
+      materials.ambientShadow,
+      3.6,
+      0.7,
+    );
+    deskShadow.position.x += SHADOW_OFFSET.x;
+    deskShadow.position.z += desk.z + SHADOW_OFFSET.z;
+    group.add(deskShadow);
   }
-  group.add(...deskFlower);
-
-  const deskShadow = buildContactShadow(
-    geometry,
-    materials.ambientShadow,
-    3.6,
-    0.7,
-  );
-  deskShadow.position.x += SHADOW_OFFSET.x;
-  deskShadow.position.z += desk.z + SHADOW_OFFSET.z;
-  group.add(deskShadow);
 
   // ── meeting table ────────────────────────────────────────────────────────
   const seatCount = room.members.filter(
@@ -498,8 +509,6 @@ export function buildRoom(
   // ── seats ────────────────────────────────────────────────────────────────
   const slots = seatSlots(tableWidth, seatCount);
   const employees = room.members.filter((member) => !member.orchestrator);
-  const orchestrator =
-    room.members.find((member) => member.orchestrator) ?? null;
   const seats: Seat[] = [];
   // One shuffled wardrobe per room build: everyone inside differs, and the line-up
   // changes the next time the room is built.
@@ -564,7 +573,7 @@ export function buildRoom(
       0,
     );
     // Its mug is the one on the desk: the "coffee" animation picks that one up.
-    deskSeat.figure.setHeldMug(deskMug);
+    if (deskMug !== null) deskSeat.figure.setHeldMug(deskMug);
     seats.push(deskSeat);
   }
 
@@ -674,10 +683,13 @@ export function buildRoom(
   group.add(clock.group);
   pickTargets.push(clock.group);
 
-  // The rug under the assistant's desk.
-  const rug = buildRug(geometry, materials);
-  group.add(rug);
-  pickTargets.push(rug);
+  // The rug under the assistant's desk: part of the desk's corner, so a direct room
+  // (which has no desk) does not get an empty rug in the middle of its floor.
+  if (orchestrator !== null) {
+    const rug = buildRug(geometry, materials);
+    group.add(rug);
+    pickTargets.push(rug);
+  }
 
   // Water dispenser in the left-front corner, its front turned toward the plant in
   // the opposite corner (per the boss's annotation).
@@ -717,7 +729,6 @@ export function buildRoom(
     windows,
     bezel,
     screenFace,
-    rug,
     clock.group,
   ];
   for (const optional of [wallBoxes, wallCap, baseboard]) {
@@ -800,9 +811,14 @@ export function buildRoom(
   };
 }
 
-/** Room identity for change detection: rebuild only when the seating changes. */
+/**
+ * Room identity for change detection: rebuild only when the seating changes.
+ *
+ * The kind belongs to it because a direct room has no orchestrator and therefore no
+ * desk — the same chat turning into the other kind is a different room.
+ */
 export function roomSignature(room: WorkRoom): string {
-  return `${room.chatId}|${room.members
+  return `${room.chatId}|${room.kind}|${room.members
     .map((member) => `${member.employeeId}${member.orchestrator ? "*" : ""}`)
     .join(",")}`;
 }

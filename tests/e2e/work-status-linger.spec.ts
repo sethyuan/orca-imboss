@@ -84,6 +84,25 @@ test("a room stays for the whole window after its last run and then goes", () =>
   expect(gone.nextExpiryInMs).toBeNull();
 });
 
+test("a room that arrives already idle does not restart its window", () => {
+  const live = merge(new Map(), [room(7)], 0);
+  const idle = room(7);
+  idle.members = idle.members.map((member) => ({ ...member, running: false }));
+
+  // The snapshot keeps sending it (it is inside main's own window) with nobody
+  // running: the fallback window still counts from the moment the work ended, so
+  // these refreshes must not push it forward.
+  const refreshed = merge(live.lingering, [idle], LINGER - 1);
+  expect(refreshed.rooms[0]!.members.every((member) => !member.running)).toBe(
+    true,
+  );
+  expect(refreshed.lingering.get(7)!.lastRunningAt).toBe(0);
+
+  // Main drops it (its window closed), and the board drops it right away instead of
+  // showing a frozen copy for another half hour.
+  expect(merge(refreshed.lingering, [], LINGER).rooms).toEqual([]);
+});
+
 test("a run inside the window keeps the room, and its own end restarts the window", () => {
   const first = merge(new Map(), [room(7)], 0);
   const stillThere = merge(first.lingering, [], 20_000);

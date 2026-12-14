@@ -17,7 +17,8 @@ import { useWorkRooms } from "../use-work-rooms";
 import "./index.css";
 
 /**
- * Work status: every in-progress task group as a 3D room, with a bird's-eye grid
+ * Work status: every chat someone is working in right now — a task group, or the
+ * boss's own direct chat with an employee — as a 3D room, with a bird's-eye grid
  * and a focus mode per room.
  *
  * Two things about *how* it is mounted matter here:
@@ -37,8 +38,15 @@ import "./index.css";
  * `@id` mentions resolved to names) and a plate be a real `Tooltip`.
  */
 
-/** One-line plate copy: the group's title plus its progress summary. */
+/**
+ * One-line plate copy: the room's title plus, for a task group, its progress
+ * summary.
+ *
+ * A direct chat has no progress card, so it carries no summary — the plate's kind
+ * chip (rendered next to this text) is what tells the two apart.
+ */
 function plateLabel(room: WorkRoom): string {
+  if (room.kind === "direct") return room.title;
   const done =
     room.progress?.steps.filter((step) => step.status === "done").length ?? 0;
   const total = room.progress?.steps.length ?? 0;
@@ -49,6 +57,17 @@ function plateLabel(room: WorkRoom): string {
           .replace("${done}", String(done))
           .replace("${total}", String(total));
   return `${room.title} · ${summary}`;
+}
+
+/** The author of a direct room's newest message (the boss writes as "You"). */
+function latestAuthor(room: WorkRoom): string {
+  const latest = room.latestMessage;
+  if (latest === null) return "";
+  if (latest.employeeId === null) return t("You");
+  return (
+    room.members.find((member) => member.employeeId === latest.employeeId)
+      ?.name ?? ""
+  );
 }
 
 /**
@@ -274,11 +293,8 @@ export function WorkStatusModule(): React.JSX.Element {
             <h1 className="imb-ws-title">{t("Work status")}</h1>
             <span className="imb-ws-count">
               {rooms.length === 1
-                ? t("1 task group")
-                : t("${count} task groups").replace(
-                    "${count}",
-                    String(rooms.length),
-                  )}
+                ? t("1 room")
+                : t("${count} rooms").replace("${count}", String(rooms.length))}
               {truncated ? ` · ${t("most recent only")}` : ""}
             </span>
           </>
@@ -312,7 +328,7 @@ export function WorkStatusModule(): React.JSX.Element {
           <div className="imb-ws-empty">
             <p>
               {t(
-                "No task group is in progress right now — a room appears while someone is working in it.",
+                "No room is in progress right now — a room appears while someone is working in a task group or in a direct chat.",
               )}
             </p>
           </div>
@@ -323,7 +339,7 @@ export function WorkStatusModule(): React.JSX.Element {
             className="imb-ws-canvas-host"
             ref={setHost}
             role="application"
-            aria-label={t("Task group rooms")}
+            aria-label={t("Work rooms")}
           />
         ) : null}
 
@@ -334,14 +350,21 @@ export function WorkStatusModule(): React.JSX.Element {
             const asked = pendingAskByGroup.get(room.chatId) ?? null;
             return (
               <li key={room.chatId}>
-                {room.title} —{" "}
-                {room.progress === null
-                  ? t("No progress yet")
-                  : `${room.progress.title}: ${
-                      room.progress.steps.filter(
-                        (step) => step.status === "done",
-                      ).length
-                    }/${room.progress.steps.length} ${t("Done")}`}
+                {room.kind === "direct"
+                  ? `${t("Direct chat")}: ${room.title}`
+                  : room.title}{" "}
+                —{" "}
+                {room.kind === "direct"
+                  ? room.latestMessage === null
+                    ? t("No message yet")
+                    : `${latestAuthor(room)}: ${room.latestMessage.content}`
+                  : room.progress === null
+                    ? t("No progress yet")
+                    : `${room.progress.title}: ${
+                        room.progress.steps.filter(
+                          (step) => step.status === "done",
+                        ).length
+                      }/${room.progress.steps.length} ${t("Done")}`}
                 {rooms.length > 0
                   ? `; ${t("${count} working").replace(
                       "${count}",
@@ -367,7 +390,16 @@ export function WorkStatusModule(): React.JSX.Element {
                 className="imb-ws-roomlabel"
                 data-dense={plateTargets.size > 8 ? "1" : "0"}
               >
-                {plateLabel(room)}
+                {room.kind === "direct" ? (
+                  // The chip is its own box, so a long title never pushes the kind
+                  // out of the plate (the title takes the ellipsis instead).
+                  <span className="imb-ws-roomlabel-kind">
+                    {t("Direct chat")}
+                  </span>
+                ) : null}
+                <span className="imb-ws-roomlabel-text">
+                  {plateLabel(room)}
+                </span>
               </span>
             </Tooltip>,
             element,

@@ -301,8 +301,17 @@ export function appendMessage(
   // it: the renderer gates the notification beep on root, unmuted chats, and
   // this is the synchronous place that knows both (no extra IPC round-trip).
   const chatRow = db
-    .prepare("SELECT from_chat_id AS fromChatId, muted FROM chats WHERE id = ?")
-    .get(chatId) as { fromChatId: number | null; muted: number } | undefined;
+    .prepare(
+      "SELECT from_chat_id AS fromChatId, direct_employee_id AS directEmployeeId, " +
+        "muted FROM chats WHERE id = ?",
+    )
+    .get(chatId) as
+    | {
+        fromChatId: number | null;
+        directEmployeeId: number | null;
+        muted: number;
+      }
+    | undefined;
   if (!chatRow) {
     throw new Error("Chat does not exist.");
   }
@@ -409,18 +418,20 @@ export function appendMessage(
   };
   sendToRenderer("messages:changed", changed);
 
-  // The work-status view (task-group rooms) re-reads its snapshot when a message
-  // can change it: a progress card (it *is* a room's screen), a message that
-  // woke someone (it becomes that sender's bubble), a question card or its answer
-  // (they decide whether the assistant is waiting for the boss), or anything
+  // The work-status view (task-group and direct-chat rooms) re-reads its snapshot
+  // when a message can change it: a progress card (it *is* a room's screen), a
+  // message that woke someone (it becomes that sender's bubble), a question card or
+  // its answer (they decide whether the assistant is waiting for the boss), anything
   // posted into a task group at all (a new group's join notice is how a room first
-  // appears).
+  // appears), or anything in a direct chat (its newest message is that room's screen
+  // and its employee's bubble).
   if (
     kind === "progress" ||
     kind === "ask" ||
     kind === "answer" ||
     notifyJson !== null ||
-    chatRow.fromChatId !== null
+    chatRow.fromChatId !== null ||
+    chatRow.directEmployeeId !== null
   ) {
     notifyWorkStatusChanged("message");
   }

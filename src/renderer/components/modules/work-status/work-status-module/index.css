@@ -269,7 +269,9 @@
 }
 
 .imb-ws-roomlabel {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: var(--imb-space-2);
   pointer-events: auto;
   cursor: default;
   max-width: 210px;
@@ -281,6 +283,18 @@
   font-size: var(--imb-fs-caption);
   font-weight: var(--imb-fw-medium);
   white-space: nowrap;
+  overflow: hidden;
+}
+
+/* The room's kind: its own box, so a long title takes the ellipsis, never it. */
+.imb-ws-roomlabel-kind {
+  flex: none;
+  color: var(--imb-accent);
+  font-weight: var(--imb-fw-semibold);
+}
+
+.imb-ws-roomlabel-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -365,6 +379,44 @@
   display: flex;
   align-items: baseline;
   gap: var(--imb-space-2);
+}
+
+/* The room's kind on the 2D board (the 3D room shows it on the plate instead). */
+.imb-ws-card-kind {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--imb-radius-chip);
+  background: color-mix(in srgb, var(--imb-accent) 12%, transparent);
+  color: var(--imb-accent);
+  font-size: var(--imb-fs-caption);
+  font-weight: var(--imb-fw-semibold);
+}
+
+.imb-ws-card-latest {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--imb-fs-caption);
+  color: var(--imb-fg-muted);
+  min-width: 0;
+}
+
+.imb-ws-card-latest-author {
+  color: var(--imb-fg-muted);
+  font-weight: var(--imb-fw-medium);
+}
+
+/* Same treatment as a bubble's body: a window onto the message, faded at the
+   bottom, because the body is real Markdown and `line-clamp` only counts one text
+   flow. */
+.imb-ws-card-latest .imb-markdown {
+  max-height: 54px;
+  overflow: hidden;
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - 10px),
+    transparent 100%
+  );
 }
 
 .imb-ws-card-title {

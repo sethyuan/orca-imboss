@@ -48,10 +48,43 @@ export interface WorkRoomBubble {
   at: number;
 }
 
-/** One task group = one room of the work-status view. */
+/**
+ * What a room stands for: a task group, or the boss's own conversation with one
+ * employee (`chats.direct_employee_id`).
+ *
+ * The two behave differently in exactly three ways: a direct room never has a
+ * progress card, its screen shows the conversation's newest message instead, and
+ * only its employee sits in it (no orchestrator desk).
+ */
+export type WorkRoomKind = "group" | "direct";
+
+/**
+ * The newest message of a chat, as a direct room's screen shows it.
+ *
+ * A task group's screen is its progress card; a direct chat has no cards, so the
+ * screen shows what the conversation is on right now.
+ */
+export interface WorkRoomLatest {
+  messageId: number;
+  /** Author, or `null` when the boss wrote it. */
+  employeeId: number | null;
+  kind: MessageKind;
+  /** Body, clamped for a screen-sized label (see `MAX_BUBBLE_LENGTH`). */
+  content: string;
+  /** UNIX timestamp in seconds. */
+  at: number;
+}
+
+/** One room of the work-status view: a task group, or an employee direct chat. */
 export interface WorkRoom {
-  /** The task group chat id (never the root chat a progress card lives in). */
+  /**
+   * The chat the room stands for: the task group, or the direct chat (never the
+   * root chat a progress card lives in).
+   */
   chatId: number;
+  kind: WorkRoomKind;
+  /** The employee a direct room belongs to; `null` for a task group. */
+  directEmployeeId: number | null;
   title: string;
   /**
    * The group's latest observed activity — its last message or the moment its most
@@ -63,8 +96,10 @@ export interface WorkRoom {
    */
   lastActiveAt: number;
   members: WorkRoomMember[];
-  /** `null` when the group has no progress card yet. */
+  /** `null` when the group has no progress card yet (always for a direct room). */
   progress: WorkRoomProgress | null;
+  /** The chat's newest message: a direct room's screen. `null` for a group. */
+  latestMessage: WorkRoomLatest | null;
   bubbles: WorkRoomBubble[];
 }
 

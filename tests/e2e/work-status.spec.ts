@@ -67,7 +67,7 @@ function module(window: Page) {
 
 /** The board's empty state (one line since the rule became "someone is working"). */
 function emptyState(window: Page) {
-  return window.getByText(/No task group is in progress right now/);
+  return window.getByText(/No room is in progress right now/);
 }
 
 async function openBoard(window: Page): Promise<void> {
@@ -268,9 +268,67 @@ async function roomIds(window: Page): Promise<number[]> {
  */
 async function expectShownRooms(window: Page, count: number): Promise<void> {
   await expect(module(window).locator(".imb-ws-count")).toContainText(
-    count === 1 ? "1 task group" : `${count} task groups`,
+    count === 1 ? "1 room" : `${count} rooms`,
     { timeout: 5_000 },
   );
+}
+
+/**
+ * Rooms the snapshot says someone works in right now.
+ *
+ * Not the same as `roomIds`: a room stays in the snapshot (with nobody running) for
+ * the linger window after its last run, so "is anyone working here" is a separate
+ * question from "is this room on the board".
+ */
+async function workingChatIds(window: Page): Promise<number[]> {
+  return await window.evaluate(async () => {
+    const api = (
+      window as unknown as {
+        imb: {
+          workStatus: {
+            rooms: () => Promise<{
+              rooms: Array<{
+                chatId: number;
+                members: Array<{ running: boolean }>;
+              }>;
+            }>;
+          };
+        };
+      }
+    ).imb;
+    const payload = await api.workStatus.rooms();
+    return payload.rooms
+      .filter((room) => room.members.some((member) => member.running))
+      .map((room) => room.chatId);
+  });
+}
+
+/** The newest message a room carries in the snapshot (a direct room's screen). */
+async function roomLatestText(
+  window: Page,
+  chatId: number,
+): Promise<string | null> {
+  return await window.evaluate(async (id: number) => {
+    const api = (
+      window as unknown as {
+        imb: {
+          workStatus: {
+            rooms: () => Promise<{
+              rooms: Array<{
+                chatId: number;
+                latestMessage: { content: string } | null;
+              }>;
+            }>;
+          };
+        };
+      }
+    ).imb;
+    const payload = await api.workStatus.rooms();
+    return (
+      payload.rooms.find((room) => room.chatId === id)?.latestMessage
+        ?.content ?? null
+    );
+  }, chatId);
 }
 
 /** Wait until the board shows exactly `count` rooms (a run start is async). */
@@ -300,7 +358,7 @@ test("a room appears while someone works in it, and lingers after they stop", as
   await startEmployeeRun(session.window, rooms.doneRoom, rooms.anna);
   await expectRoomCount(session.window, 1);
   await expect(module(session.window).locator(".imb-ws-count")).toContainText(
-    "1 task group",
+    "1 room",
   );
 
   if ((await mode(session.window)) === "3d") {
@@ -317,12 +375,13 @@ test("a room appears while someone works in it, and lingers after they stop", as
     await expect(card).toContainText("Working…");
   }
 
-  // …and when she stops the room *stays*: removal is deferred by the linger window
-  // (the card did not change). Nobody works in it any more, so no "working" bubble.
+  // …and when she stops the room *stays*, for the linger window, with nobody working
+  // in it (no "working" bubble, no stale running flag).
   await settleRun(session.window, rooms.anna, rooms.doneRoom);
-  // The snapshot is honest — nobody works there any more…
-  await expectRoomCount(session.window, 0);
-  // …but the room itself stays on the board for the linger window.
+  await expect.poll(() => workingChatIds(session.window)).toEqual([]);
+  // The room is still in the snapshot — that is what keeps its content fresh while it
+  // is on the board — and therefore still on the board.
+  await expectRoomCount(session.window, 1);
   await expectShownRooms(session.window, 1);
   await expect(emptyState(session.window)).toBeHidden();
   if ((await mode(session.window)) === "3d") {
@@ -334,6 +393,191 @@ test("a room appears while someone works in it, and lingers after they stop", as
       module(session.window).locator(".imb-ws-card").first(),
     ).not.toContainText("Working…");
   }
+});
+
+test("a direct chat becomes a room while its employee works in it", async () => {
+  const session = app!;
+  const anna = await createEmployee(session.window, "Anna", "Architect");
+  const directChatId = await session.window.evaluate(async (employeeId) => {
+    const api = (
+      window as unknown as {
+        imb: {
+          chats: { createDirect: (id: number) => Promise<{ id: number }> };
+        };
+      }
+    ).imb;
+    const chat = await api.chats.createDirect(employeeId);
+    return chat.id;
+  }, anna);
+  await openBoard(session.window);
+  await expect(emptyState(session.window)).toBeVisible();
+
+  // The boss typing in the direct chat both stores the message (the room's screen,
+  // since a direct chat has no progress card) and starts that employee's run in it.
+  await session.window.evaluate(async (chatId) => {
+    const api = (
+      window as unknown as {
+        imb: {
+          chat: { send: (chatId: number, text: string) => Promise<unknown> };
+        };
+      }
+    ).imb;
+    await api.chat.send(chatId, "please look at the failing migration");
+  }, directChatId);
+
+  await expectRoomCount(session.window, 1);
+  await expect(module(session.window).locator(".imb-ws-count")).toContainText(
+    "1 room",
+  );
+
+  if ((await mode(session.window)) === "3d") {
+    // The room says what it is (a task group's plate carries its progress instead).
+    await expect(
+      module(session.window).locator(".imb-ws-roomlabel").first(),
+    ).toContainText("Direct chat");
+    await expect(
+      module(session.window).locator('.imb-ws-bubble[data-kind="working"]'),
+    ).toHaveCount(1);
+  } else {
+    const card = module(session.window).locator(".imb-ws-card").first();
+    await expect(card.locator(".imb-ws-card-kind")).toHaveText("Direct chat");
+    await expect(card).toContainText("Working…");
+    // Its body is the conversation, not a progress card.
+    await expect(card).toContainText("please look at the failing migration");
+  }
+
+  // The employee's answer lands in the chat (a direct chat's reply *is* a stored
+  // message, see `recordDirectChatReply`) and refreshes the board while her run is
+  // live: in the 3D board it is her bubble, on the card board her roster line.
+  await session.window.evaluate(
+    async (payload: string) => {
+      const [chatId, employeeId] = JSON.parse(payload) as [number, number];
+      const api = (
+        window as unknown as {
+          imb: {
+            messages: {
+              append: (
+                chatId: number,
+                sender: number | null,
+                text: string,
+              ) => Promise<unknown>;
+            };
+          };
+        }
+      ).imb;
+      await api.messages.append(
+        chatId,
+        employeeId,
+        "The migration needed a lock — fixed.",
+      );
+    },
+    JSON.stringify([directChatId, anna]),
+  );
+  if ((await mode(session.window)) === "3d") {
+    // A message outranks "working…" in the bubble state machine (the boss sees what
+    // she said, not only that she is busy).
+    await expect(
+      module(session.window).locator('.imb-ws-bubble[data-kind="message"]'),
+    ).toHaveCount(1);
+  } else {
+    const card = module(session.window).locator(".imb-ws-card").first();
+    await expect(card).toContainText("The migration needed a lock — fixed.");
+  }
+
+  // Nobody works there any more — and the room must stay, still showing her message:
+  // a direct chat's answer is written as its run settles, so a snapshot that dropped
+  // the room at that moment could never show what the run produced.
+  await settleRun(session.window, anna, directChatId);
+  await expect.poll(() => workingChatIds(session.window)).toEqual([]);
+  await expectRoomCount(session.window, 1);
+  await expectShownRooms(session.window, 1);
+  expect(await roomLatestText(session.window, directChatId)).toContain(
+    "The migration needed a lock — fixed.",
+  );
+  if ((await mode(session.window)) === "3d") {
+    await expect(
+      module(session.window).locator('.imb-ws-bubble[data-kind="working"]'),
+    ).toHaveCount(0);
+  }
+});
+
+test("without WebGL a direct chat's card carries its kind and its conversation", async () => {
+  const session = app!;
+  await disableWebgl(session.window);
+  await session.reload();
+  const anna = await createEmployee(session.window, "Anna", "Architect");
+  const directChatId = await session.window.evaluate(async (employeeId) => {
+    const api = (
+      window as unknown as {
+        imb: {
+          chats: { createDirect: (id: number) => Promise<{ id: number }> };
+        };
+      }
+    ).imb;
+    const chat = await api.chats.createDirect(employeeId);
+    return chat.id;
+  }, anna);
+  await openBoard(session.window);
+  await expect(module(session.window)).toHaveAttribute("data-ws-mode", "2d");
+
+  await session.window.evaluate(async (chatId) => {
+    const api = (
+      window as unknown as {
+        imb: {
+          chat: { send: (chatId: number, text: string) => Promise<unknown> };
+        };
+      }
+    ).imb;
+    await api.chat.send(chatId, "please look at the failing migration");
+  }, directChatId);
+
+  await expectRoomCount(session.window, 1);
+  const card = module(session.window).locator(".imb-ws-card").first();
+  await expect(card.locator(".imb-ws-card-kind")).toHaveText("Direct chat");
+  // Body: the conversation's newest message, not "No progress yet".
+  await expect(card).toContainText("please look at the failing migration");
+  await expect(card).not.toContainText("No progress yet");
+
+  // A message in the direct chat refreshes the board through the app's own append
+  // path (that is how the employee's answer is stored, see `recordDirectChatReply`):
+  // the card follows the conversation without a reload or a click.
+  await session.window.evaluate(
+    async (payload: string) => {
+      const [chatId, employeeId] = JSON.parse(payload) as [number, number];
+      const api = (
+        window as unknown as {
+          imb: {
+            messages: {
+              append: (
+                chatId: number,
+                sender: number | null,
+                text: string,
+              ) => Promise<unknown>;
+            };
+          };
+        }
+      ).imb;
+      await api.messages.append(
+        chatId,
+        employeeId,
+        "The migration needed a lock — fixed.",
+      );
+    },
+    JSON.stringify([directChatId, anna]),
+  );
+  await expect(card.locator(".imb-ws-card-latest-author")).toHaveText("Anna");
+  await expect(card).toContainText("The migration needed a lock — fixed.");
+  // …with the employee still working in it (her run is live until it is settled).
+  await expect(card).toContainText("1 working");
+
+  // The regression this guards: the answer is written as the run settles, so the room
+  // must keep showing it once nobody works there any more (it used to fall back to the
+  // boss's request, which is all a frozen copy ever had).
+  await settleRun(session.window, anna, directChatId);
+  await expect.poll(() => workingChatIds(session.window)).toEqual([]);
+  await expect(card).not.toContainText("Working…");
+  await expect(card.locator(".imb-ws-card-latest-author")).toHaveText("Anna");
+  await expect(card).toContainText("The migration needed a lock — fixed.");
 });
 
 test("the assistant working in the root chat does not put its groups on the board", async () => {
@@ -388,9 +632,11 @@ test("only the group that woke the assistant becomes a room", async () => {
   await expectRoomCount(session.window, 1);
   expect(await roomIds(session.window)).toEqual([rooms.openRoom]);
 
-  // Settling ends that work: no group is the assistant's current one any more.
+  // Settling ends that work: no group is the assistant's current one any more, and
+  // the group stays on the board only as a lingering (nobody working) room.
   await settleRun(session.window, 0, rooms.rootChatId);
-  await expectRoomCount(session.window, 0);
+  await expect.poll(() => workingChatIds(session.window)).toEqual([]);
+  expect(await roomIds(session.window)).toEqual([rooms.openRoom]);
 });
 
 /**
@@ -677,7 +923,7 @@ test("several groups working at once are separate rooms", async () => {
   // Push-driven: no reload, no Refresh click.
   await expectRoomCount(session.window, 2);
   await expect(module(session.window).locator(".imb-ws-count")).toContainText(
-    "2 task groups",
+    "2 rooms",
   );
 });
 
@@ -759,16 +1005,20 @@ test("the board keeps the order the rooms appeared in", async () => {
     "Oldest group",
   ]);
 
-  // A room that just finished also keeps its place (removal is deferred, and it comes
-  // back as a *new* room, at the end, if it starts working again).
+  // A room that just finished also keeps its place: it stays in the snapshot (nobody
+  // working in it) for the linger window, and starting again never moves it.
   await settleRun(session.window, anna, oldest);
-  await expectRoomCount(session.window, 2);
+  await expect
+    .poll(() => workingChatIds(session.window))
+    .toEqual([middle, newest]);
+  await expectRoomCount(session.window, 3);
   await expectShownOrder(session.window, [
     "Middle group",
     "Newest group",
     "Oldest group",
   ]);
   await startEmployeeRun(session.window, oldest, anna);
+  await expect.poll(() => workingChatIds(session.window)).toHaveLength(3);
   await expectRoomCount(session.window, 3);
   await expectShownOrder(session.window, [
     "Middle group",
@@ -1100,7 +1350,7 @@ test("leaving the board for another module keeps it mounted and its state", asyn
   await expect(
     session.window.locator('.imb-ws-module[data-keepalive-probe="1"]'),
   ).toHaveCount(1);
-  await expect(board.locator(".imb-ws-count")).toContainText("1 task group");
+  await expect(board.locator(".imb-ws-count")).toContainText("1 room");
 });
 
 /** Count GL draw calls, so "renders nothing while hidden" is measurable. */
@@ -1295,10 +1545,12 @@ test("a plate shows the full task-group title on hover, even when condensed", as
   // Condensed: the plate itself truncates the long title…
   const longPlate = plates.filter({ hasText: "Search revamp" }).first();
   await expect(longPlate).toHaveAttribute("data-dense", "1");
-  // Really truncated on screen (ellipsis): the element is narrower than its text.
-  const truncated = await longPlate.evaluate(
-    (element) => element.scrollWidth > element.clientWidth,
-  );
+  // Really truncated on screen (ellipsis): the plate's text box is narrower than
+  // its text. The plate itself is a row (kind chip + text), so the text is what
+  // ellipsizes — which is exactly what must not push the chip out either.
+  const truncated = await longPlate
+    .locator(".imb-ws-roomlabel-text")
+    .evaluate((element) => element.scrollWidth > element.clientWidth);
   expect(truncated).toBe(true);
 
   // …and the tooltip still gives it in full (the repo's own Tooltip).

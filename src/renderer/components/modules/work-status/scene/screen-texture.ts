@@ -111,6 +111,136 @@ function ellipsize(
   return "…";
 }
 
+/** Markdown-ish body as one plain run of text: a screen shows words, not syntax. */
+function plainText(value: string): string {
+  return value
+    .replace(/^\s*#{1,6}\s+/gmu, "")
+    .replace(/^\s*[-*+]\s+/gmu, "")
+    .replace(/[*`_]{1,3}/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/**
+ * Word-wrap a body into at most `maxLines` lines of `maxWidth`.
+ *
+ * The room's screen is a fixed-size quad, so the text has to be broken here rather
+ * than overflowed: Latin text breaks at spaces, CJK (no spaces to break at) breaks
+ * between characters. The last line is ellipsized when text remains.
+ */
+function wrapLines(
+  context: CanvasRenderingContext2D,
+  value: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const char of value) {
+    const candidate = line + char;
+    if (line.length > 0 && context.measureText(candidate).width > maxWidth) {
+      // Prefer a space break when one is close enough to the edge to keep words whole.
+      const space = line.lastIndexOf(" ");
+      if (space > line.length * 0.6) {
+        lines.push(line.slice(0, space));
+        line = line.slice(space + 1) + char;
+      } else {
+        lines.push(line);
+        line = char;
+      }
+      if (lines.length === maxLines) break;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line.length > 0 && lines.length < maxLines) lines.push(line);
+  // Text left over (the loop broke, or `line` did not fit): the last visible line
+  // says so instead of the screen lying about a short message.
+  if (lines.join("").length < value.length && lines.length > 0) {
+    lines[lines.length - 1] = ellipsize(
+      context,
+      lines[lines.length - 1]!,
+      maxWidth,
+    );
+  }
+  return lines;
+}
+
+/**
+ * A direct room's screen: the conversation's newest message.
+ *
+ * A direct chat has no progress card (only the assistant posts those), so its screen
+ * shows what the conversation is on right now — the boss's last request or the
+ * employee's answer — under the author's name.
+ */
+function paintLatestMessage(
+  context: CanvasRenderingContext2D,
+  room: WorkRoom,
+  palette: CanvasPalette,
+  width: number,
+  height: number,
+): void {
+  const unit = width / 430;
+  const padding = Math.round(18 * unit);
+  const left = padding;
+  const contentWidth = width - padding * 2;
+  const latest = room.latestMessage;
+
+  // A brand-new conversation (or a run started without a stored message): name the
+  // room and say there is nothing yet, exactly like a group without a card.
+  if (latest === null) {
+    context.fillStyle = palette.ink;
+    context.font = `600 ${Math.round(20 * unit)}px system-ui, -apple-system, sans-serif`;
+    context.fillText(
+      ellipsize(context, room.title, contentWidth),
+      left,
+      Math.round(height / 2 - 24 * unit),
+    );
+    context.fillStyle = palette.inkMuted;
+    context.font = `400 ${Math.round(16 * unit)}px system-ui, -apple-system, sans-serif`;
+    context.fillText(
+      t("No message yet"),
+      left,
+      Math.round(height / 2 + 4 * unit),
+    );
+    return;
+  }
+
+  const author =
+    latest.employeeId === null
+      ? t("You")
+      : (room.members.find((member) => member.employeeId === latest.employeeId)
+          ?.name ?? "");
+
+  const titleTop = Math.round(14 * unit);
+  context.fillStyle = palette.inkMuted;
+  context.font = `500 ${Math.round(15 * unit)}px system-ui, -apple-system, sans-serif`;
+  context.fillText(ellipsize(context, author, contentWidth), left, titleTop);
+
+  // The same hairline the card uses: the screen's only rule.
+  const ruleY = titleTop + Math.round(24 * unit);
+  context.fillStyle = palette.line;
+  context.fillRect(left, ruleY, contentWidth, Math.max(1, Math.round(unit)));
+
+  const lineHeight = Math.round(20 * unit);
+  const bodyTop = ruleY + Math.round(10 * unit);
+  const maxLines = Math.max(
+    1,
+    Math.floor((height - Math.round(8 * unit) - bodyTop) / lineHeight),
+  );
+  context.fillStyle = palette.ink;
+  context.font = `400 ${Math.round(15 * unit)}px system-ui, -apple-system, sans-serif`;
+  const lines = wrapLines(
+    context,
+    plainText(latest.content),
+    contentWidth,
+    maxLines,
+  );
+  lines.forEach((line, index) => {
+    context.fillText(line, left, bodyTop + index * lineHeight);
+  });
+}
+
 function paintCard(
   context: CanvasRenderingContext2D,
   room: WorkRoom,
@@ -130,6 +260,12 @@ function paintCard(
   context.fillRect(0, 0, width, height);
   context.textBaseline = "top";
   context.textAlign = "left";
+
+  // A direct room has no card: its screen is the conversation itself.
+  if (room.kind === "direct") {
+    paintLatestMessage(context, room, palette, width, height);
+    return;
+  }
 
   if (room.progress === null) {
     context.fillStyle = palette.ink;
@@ -250,6 +386,10 @@ function signatureOf(
     room.progress?.messageId ?? "none",
     room.progress?.title ?? "",
     steps.map((step) => `${step.name}:${step.task}:${step.status}`).join("|"),
+    room.kind,
+    room.latestMessage?.messageId ?? "none",
+    room.latestMessage?.employeeId ?? "",
+    room.latestMessage?.content ?? "",
   ].join("\u0000");
 }
 

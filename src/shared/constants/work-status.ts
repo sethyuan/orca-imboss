@@ -8,17 +8,29 @@
  */
 
 /**
- * Rooms returned in one snapshot.
+ * Task-group rooms returned in one snapshot.
  *
  * Twelve, not twenty-four: the board is read at a glance, and half the rooms is
  * half the geometry the GPU has to hold (the bird's-eye view is static on top of
  * that, see `stage.ts`).
  *
- * The snapshot is creation-ordered (a room's place on the board is fixed once it
- * appeared, see `room-order.ts`), and the cap keeps the **newest** groups: a group
- * that just started working must never be the one that does not fit.
+ * Each kind of room has its own cap (see `MAX_DIRECT_ROOMS`); within a kind the
+ * cap keeps the **newest** rooms, so a group that just started working is never
+ * the one that does not fit. The snapshot is creation-ordered (a room's place on
+ * the board is fixed once it appeared, see `room-order.ts`).
  */
 export const MAX_WORK_ROOMS = 12;
+
+/**
+ * Direct-chat rooms returned in one snapshot.
+ *
+ * Half of the task-group cap: a room per conversation the boss happens to be in
+ * grows the board much faster than a room per piece of work, and a direct room is
+ * the least likely to be the thing the boss opened the board for. Capped
+ * separately (rather than sharing one budget) so a burst of chats cannot crowd the
+ * task groups out — that is the one failure the boss called out.
+ */
+export const MAX_DIRECT_ROOMS = 6;
 
 /**
  * Rooms the renderer keeps on the board after their work ended (`linger.ts`).

@@ -2,14 +2,20 @@ import { MAX_LINGERING_ROOMS } from "../../../../shared/constants/work-status";
 import type { WorkRoom } from "../../../../shared/types/work_status";
 
 /**
- * The "the room stays for a while after the work ended" rule, as one pure
- * function.
+ * The board's own memory of the rooms it showed, and the "a room stays for a while
+ * after the work ended" rule as one pure function.
  *
- * The snapshot from main is honest: it only contains groups where someone is
- * working *right now*. The board, though, must not make a room vanish the instant
- * its last run settles — so the renderer keeps a room around for `lingerMs` after
- * it was last seen running. That is a presentation rule, not a change to the
- * "in progress" definition, which is why it lives here instead of in the snapshot.
+ * The real window now lives in the snapshot (`main/work-status-linger.ts`): keeping
+ * a room there is what lets its content stay fresh after its run ended, which a
+ * frozen copy here could never do (a direct chat's answer is written as its run
+ * settles). This module is the fallback for the moments the snapshot has already
+ * dropped a room — a main-process restart, or the module being hidden while a room's
+ * window elapsed — so the board never makes a room vanish the instant it stopped
+ * being worked in.
+ *
+ * A room that arrives **already idle** does not restart its window: its
+ * `lastRunningAt` stays at the moment the board first saw it idle, so the snapshot's
+ * window and this fallback expire together instead of adding up.
  *
  * Behaviour that follows from it:
  * - a run that starts inside the window keeps the room (its own window then
@@ -76,7 +82,14 @@ export function mergeRoomsWithLinger(
 
   for (const room of incoming) {
     running.set(room.chatId, room);
-    next.set(room.chatId, { room, lastRunningAt: snapshotAt, running: true });
+    const working = room.members.some((member) => member.running);
+    next.set(room.chatId, {
+      room,
+      lastRunningAt: working
+        ? snapshotAt
+        : (previous.get(room.chatId)?.lastRunningAt ?? snapshotAt),
+      running: working,
+    });
   }
 
   const stale: LingeringRoom[] = [];

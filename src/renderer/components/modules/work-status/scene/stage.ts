@@ -737,7 +737,11 @@ export function createWorkStatusStage(
     screenProxy.setAttribute("tabindex", "0");
     screenProxy.setAttribute(
       "aria-label",
-      `${t("Open task group")}: ${entry.room.title}`,
+      `${
+        entry.room.kind === "direct"
+          ? t("Open direct chat")
+          : t("Open task group")
+      }: ${entry.room.title}`,
     );
     screenProxy.style.display = "block";
     container.appendChild(screenProxy);
