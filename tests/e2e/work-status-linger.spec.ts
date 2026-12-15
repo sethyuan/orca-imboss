@@ -26,8 +26,9 @@ const LINGER = ROOM_LINGER_MS;
 function room(chatId: number, lastActiveAt = 100): WorkRoom {
   return {
     chatId,
+    kind: "group",
+    directEmployeeId: null,
     title: `Room ${chatId}`,
-    accentSeed: chatId,
     lastActiveAt,
     members: [
       {
@@ -48,7 +49,9 @@ function room(chatId: number, lastActiveAt = 100): WorkRoom {
       },
     ],
     progress: null,
-  } as unknown as WorkRoom;
+    latestMessage: null,
+    bubbles: [],
+  };
 }
 
 function merge(

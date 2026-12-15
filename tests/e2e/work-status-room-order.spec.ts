@@ -18,10 +18,15 @@ import type { WorkRoom } from "../../src/shared/types/work_status";
 function room(chatId: number, lastActiveAt = 100): WorkRoom {
   return {
     chatId,
+    kind: "group",
+    directEmployeeId: null,
     title: `Room ${chatId}`,
     lastActiveAt,
     members: [],
-  } as unknown as WorkRoom;
+    progress: null,
+    latestMessage: null,
+    bubbles: [],
+  };
 }
 
 function apply(

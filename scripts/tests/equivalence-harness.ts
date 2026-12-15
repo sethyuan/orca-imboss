@@ -70,7 +70,13 @@ import {
   listMessages,
 } from "../../src/main/db/messages";
 import { readWorkRooms } from "../../src/main/work-status";
-import { MAX_WORK_ROOMS } from "../../src/shared/constants/work-status";
+import { forgetWorkedChats } from "../../src/main/work-status-linger";
+import type { RunningSessionRef } from "../../src/main/work-status-runs";
+import {
+  MAX_WORK_ROOMS,
+  ROOM_LINGER_MS,
+} from "../../src/shared/constants/work-status";
+import type { WorkRoomsPayload } from "../../src/shared/types";
 import { sweepTransferTempRoot } from "../../src/main/file-browser";
 import { registerRemoteHandlers } from "../../src/main/ipc";
 import { initLocale } from "../../src/main/locale";
@@ -877,6 +883,18 @@ function runTaskGroupChecks(): void {
  * sessions, without a provider or a single token spent.
  */
 function runWorkStatusChecks(): void {
+  // A room stays in the snapshot for `ROOM_LINGER_MS` after its last run ended
+  // (`work-status-linger.ts`), and that window is process memory. Every scenario
+  // below is a separate board in the app but all of them share this process, so a
+  // scenario that asserts *which* rooms are on the board starts from an empty
+  // window — the same state a process restart gives the app.
+  const freshRooms = (
+    running: readonly RunningSessionRef[],
+  ): WorkRoomsPayload => {
+    forgetWorkedChats();
+    return readWorkRooms(running);
+  };
+
   const anna = createEmployee({ name: "Harness Anna", role: "Architect" }).id;
   const ben = createEmployee({ name: "Harness Ben", role: "Tester" }).id;
   const root = createChat("Harness rooms", [0, anna, ben]);
@@ -913,7 +931,7 @@ function runWorkStatusChecks(): void {
   appendMessage(openGroup.id, ben, "Just a status note.");
 
   // ── nobody working: no rooms, whatever the cards say ──────────────────────
-  const idle = readWorkRooms([]);
+  const idle = freshRooms([]);
   check(
     "a progress card alone makes no room",
     idle.rooms.length === 0,
@@ -965,9 +983,7 @@ function runWorkStatusChecks(): void {
   );
 
   // ── a finished card is a room while someone works in it ───────────────────
-  const doneWorking = readWorkRooms([
-    { employeeId: anna, chatId: doneGroup.id },
-  ]);
+  const doneWorking = freshRooms([{ employeeId: anna, chatId: doneGroup.id }]);
   check(
     "a group whose card is finished is still a room while someone works in it",
     doneWorking.rooms.length === 1 &&
@@ -978,7 +994,7 @@ function runWorkStatusChecks(): void {
   // ── the assistant runs in the root chat, never inside the group ───────────
   // A run woken by nothing group-shaped (the boss typing in his own chat) is about
   // no group at all: the root's sibling groups must not turn into rooms for it.
-  const plainAssistantRun = readWorkRooms([{ employeeId: 0, chatId: root.id }]);
+  const plainAssistantRun = freshRooms([{ employeeId: 0, chatId: root.id }]);
   check(
     "an assistant run with no wake group puts no sibling group on the board",
     plainAssistantRun.rooms.length === 0,
@@ -987,7 +1003,7 @@ function runWorkStatusChecks(): void {
 
   // A wake from one group is about that group only, and it is the orchestrator who
   // is working in it — never an employee.
-  const groupWake = readWorkRooms([
+  const groupWake = freshRooms([
     { employeeId: 0, chatId: root.id, wakeGroupChatId: openGroup.id },
   ]);
   check(
@@ -1036,9 +1052,7 @@ function runWorkStatusChecks(): void {
       ],
     });
   }
-  const crowdedResult = readWorkRooms([
-    { employeeId: ben, chatId: crowded.id },
-  ]);
+  const crowdedResult = freshRooms([{ employeeId: ben, chatId: crowded.id }]);
   check(
     "thirty idle groups do not crowd out the one that is working",
     crowdedResult.rooms.length === 1 &&
@@ -1056,13 +1070,57 @@ function runWorkStatusChecks(): void {
     });
     liveIds.push(liveGroup.id);
   }
-  const overflow = readWorkRooms(
+  const overflow = freshRooms(
     liveIds.map((chatId) => ({ employeeId: anna, chatId })),
   );
   check(
     "the room cap only truncates when working groups exceed it",
     overflow.rooms.length === MAX_WORK_ROOMS && overflow.truncated,
     `${overflow.rooms.length} truncated=${overflow.truncated}`,
+  );
+
+  // ── a room whose work ended stays for the window, then goes ────────────────
+  // The window is half an hour of wall clock, so the clock is injected instead of
+  // waited out: `readWorkRooms(running, now)`. The base sits far enough ahead that
+  // no real `Date.now()` read of another scenario lands inside its window.
+  const windowStart = Date.now() + ROOM_LINGER_MS * 100;
+  forgetWorkedChats();
+  readWorkRooms([{ employeeId: anna, chatId: doneGroup.id }], windowStart);
+  const staying = readWorkRooms([], windowStart + ROOM_LINGER_MS - 1);
+  check(
+    "a room whose work just ended stays for the linger window, with nobody running",
+    staying.rooms.length === 1 &&
+      staying.rooms[0]?.chatId === doneGroup.id &&
+      staying.rooms[0].members.every((member) => !member.running),
+    `${staying.rooms.map((room) => `${room.chatId}:${room.members.filter((member) => member.running).length}`).join(",")}`,
+  );
+  const expired = readWorkRooms([], windowStart + ROOM_LINGER_MS);
+  check(
+    "the window over, that room is gone from the board",
+    expired.rooms.length === 0,
+    expired.rooms.map((room) => room.chatId).join(","),
+  );
+  // A board full of finished rooms must still show the one being worked in: the cap
+  // ranks a live room above every room whose work already ended.
+  forgetWorkedChats();
+  readWorkRooms(
+    liveIds.map((chatId) => ({ employeeId: anna, chatId })),
+    windowStart,
+  );
+  const liveAmongFinished = readWorkRooms(
+    [{ employeeId: anna, chatId: liveIds[0]! }],
+    windowStart + 1,
+  );
+  check(
+    "finished rooms never crowd the working one out of the cap",
+    liveAmongFinished.rooms.length === MAX_WORK_ROOMS &&
+      liveAmongFinished.rooms.some(
+        (room) =>
+          room.chatId === liveIds[0] &&
+          room.members.some((member) => member.running),
+      ) &&
+      liveAmongFinished.truncated,
+    `${liveAmongFinished.rooms.map((room) => room.chatId).join(",")} truncated=${liveAmongFinished.truncated}`,
   );
 
   // ── question cards the assistant is waiting on ────────────────────────────
