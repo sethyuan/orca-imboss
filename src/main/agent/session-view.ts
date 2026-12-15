@@ -3,6 +3,7 @@ import type {
   AgentSessionLiveBlock,
   AgentSessionLiveBlockEntry,
   AgentSessionViewEntry,
+  Message,
 } from "@shared/types";
 import { resolve } from "path";
 import { splitAttachmentPrompt } from "../attachment-prompt";
@@ -11,7 +12,9 @@ import {
   splitCommentPrompt,
 } from "../comment-prompt";
 import { splitBossDirectHint } from "./boss-direct-prompt";
+import { isAnswerPrompt } from "./ask-answer-prompt";
 import { getAgentSessionsDir } from "../data-dir";
+import * as dbMessages from "../db/messages";
 import { getSession } from "../db/sessions";
 import { INTERRUPT_MARKER } from "./interrupt-marker";
 import { loadPiSdk } from "./pi-sdk";
@@ -44,8 +47,31 @@ export async function readSessionView(
   employeeId: number,
   chatId: number,
 ): Promise<AgentSessionViewEntry[]> {
-  return projectEntries(await readSessionEntries(employeeId, chatId));
+  return projectEntries(
+    await readSessionEntries(employeeId, chatId),
+    resolveAskCard,
+  );
 }
+
+/**
+ * The stored card (and its answer, if any) behind one `imb_ask` tool result.
+ *
+ * `null` — a missing/deleted row, or an id that is not a question card — keeps
+ * the plain tool row instead: a projection that pretends a card exists is worse
+ * than showing the call it came from.
+ */
+function resolveAskCard(
+  messageId: number,
+): { ask: Message; answer: Message | null } | null {
+  const ask = dbMessages.getMessageById(messageId);
+  if (ask === null || ask.kind !== "ask") return null;
+  return { ask, answer: dbMessages.findAnswerForAsk(messageId) };
+}
+
+/** Resolves one `imb_ask` tool result's stored card (see `resolveAskCard`). */
+type AskCardResolver = (
+  messageId: number,
+) => { ask: Message; answer: Message | null } | null;
 
 /**
  * Read the raw entries of the persisted `(employee, chat)` Pi session — the
@@ -82,7 +108,10 @@ export async function readSessionEntries(
 }
 
 /** Map raw session entries to the renderer DTO list. */
-function projectEntries(entries: SessionEntry[]): AgentSessionViewEntry[] {
+function projectEntries(
+  entries: SessionEntry[],
+  resolveAsk?: AskCardResolver,
+): AgentSessionViewEntry[] {
   const out: AgentSessionViewEntry[] = [];
   // toolCallId -> index in `out`, so a later toolResult can resolve its status.
   const toolIndex = new Map<string, number>();
@@ -107,6 +136,7 @@ function projectEntries(entries: SessionEntry[]): AgentSessionViewEntry[] {
       role?: unknown;
       content?: unknown;
       toolCallId?: unknown;
+      toolName?: unknown;
       isError?: unknown;
     };
     switch (message.role) {
@@ -169,7 +199,15 @@ function projectEntries(entries: SessionEntry[]): AgentSessionViewEntry[] {
         projectAssistant(entry.id, message.content, out, toolIndex);
         break;
       case "toolResult":
-        applyToolResult(out, toolIndex, message.toolCallId, message.isError);
+        applyToolResult(
+          out,
+          toolIndex,
+          message.toolCallId,
+          message.toolName,
+          message.content,
+          message.isError,
+          resolveAsk,
+        );
         break;
       default:
         // System messages (prompt + tool declarations) are intentionally hidden.
@@ -308,12 +346,23 @@ function projectAssistantBlock(
   return null;
 }
 
-/** Resolve a persisted toolResult against its tool block. */
+/**
+ * Resolve a persisted toolResult against its tool block.
+ *
+ * Besides flipping the status, a successful `imb_ask` result **replaces** the
+ * tool row with the question card it stored: the card's body and its answer are
+ * the stored message rows, addressed by the id the tool returned (see
+ * `resolveAskCard`). An errored or unreadable result keeps the plain row, which
+ * is exactly what makes a failed ask debuggable in the transcript.
+ */
 function applyToolResult(
   out: AgentSessionViewEntry[],
   toolIndex: Map<string, number>,
   toolCallId: unknown,
+  toolName: unknown,
+  content: unknown,
   isError: unknown,
+  resolveAsk: AskCardResolver | undefined,
 ): void {
   if (typeof toolCallId !== "string") return;
   const index = toolIndex.get(toolCallId);
@@ -321,6 +370,35 @@ function applyToolResult(
   const tool = out[index];
   if (tool.kind !== "tool") return;
   tool.status = isError === true ? "error" : "ok";
+  if (isError === true || resolveAsk === undefined) return;
+  if (toolName !== "imb_ask") return;
+  const messageId = parseAskResultId(content);
+  if (messageId === null) return;
+  const card = resolveAsk(messageId);
+  if (card === null) return;
+  out[index] = {
+    kind: "ask",
+    id: tool.id,
+    ask: card.ask,
+    ...(card.answer === null ? {} : { answer: card.answer }),
+  };
+}
+
+/** `{ id }` out of an `imb_ask` tool result's text payload, or null. */
+function parseAskResultId(content: unknown): number | null {
+  const text = extractTextContent(content);
+  if (text.length === 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const id = (parsed as { id?: unknown }).id;
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0
+    ? id
+    : null;
 }
 
 /**
@@ -341,16 +419,22 @@ export function extractTextContent(content: unknown): string {
 }
 
 /**
- * Recognise an internal synthetic wake prompt (READ_CHAT_PROMPT /
- * `readChatPrompt(chatId)`), injected by the orchestrator to wake an agent to
- * read a chat. These are background dispatcher triggers, never user-authored
- * messages, so they are projected as a batch separator instead of a user turn.
+ * Recognise an internal synthetic prompt, injected by the app rather than typed by
+ * the boss. These are background dispatcher triggers, never user-authored
+ * messages, so they are projected as a batch separator instead of a user turn:
+ *
+ * - `READ_CHAT_PROMPT` / `readChatPrompt(chatId)` wakes an agent to read a chat;
+ * - the answer prompt (`formatAnswerPrompt`) hands the boss's answer to an
+ *   employee's direct chat, where the question card **above it** already shows
+ *   those answers in its answered state. Drawing the prompt as well would say
+ *   everything twice — one card is the boss's rule.
  *
  * Returns `null` for anything else. `chatId` is set only for the
  * `… in chat <id>` variant; `Number.isSafeInteger` guards a malformed prompt
  * (only reachable if a stored session were tampered with).
  */
 function classifyWakePrompt(text: string): { chatId?: number } | null {
+  if (isAnswerPrompt(text)) return {};
   const match = /^You have new messages in (?:chat (\d+)|this chat)\./i.exec(
     text.trim(),
   );

@@ -16,6 +16,7 @@ import {
   updateProgressCard,
   seedTaskGroup,
 } from "./helpers/work-status-fixtures";
+import { seedSessionTranscript } from "./helpers/session-fixture";
 
 /**
  * The work-status board: one room per task group **that someone is working in
@@ -860,6 +861,168 @@ test("a question card posted inside the group opens in that group's thread too",
   await expect(session.window.locator(".imb-gc-heading")).toContainText(
     "Search revamp",
   );
+  const card = session.window.locator(`[data-message-id="${askId}"]`);
+  await expect(card).toContainText("Keep the migration reversible?");
+  await expect
+    .poll(async () => {
+      const box = await card.boundingBox();
+      const view = await thread.boundingBox();
+      if (box === null || view === null) return false;
+      return (
+        box.y + box.height > view.y + 1 && box.y < view.y + view.height - 1
+      );
+    })
+    .toBe(true);
+});
+
+test("a question card in a direct chat shows that employee waiting, and the answer clears it", async () => {
+  const session = app!;
+  const anna = await createEmployee(session.window, "Anna", "Architect");
+  const directChatId = await session.window.evaluate(async (employeeId) => {
+    const api = (
+      window as unknown as {
+        imb: {
+          chats: { createDirect: (id: number) => Promise<{ id: number }> };
+        };
+      }
+    ).imb;
+    const chat = await api.chats.createDirect(employeeId);
+    return chat.id;
+  }, anna);
+  await openBoard(session.window);
+  await expect(emptyState(session.window)).toBeVisible();
+
+  // Anna works in her conversation, so the room exists…
+  await startEmployeeRun(session.window, directChatId, anna);
+  await expectRoomCount(session.window, 1);
+
+  // …and asks a question there with `imb_ask`: no task-group link, because the
+  // conversation **is** the room (`listPendingAsks` reads it as its own room).
+  const askId = seedAskMessage(session.dataRoot, {
+    chatId: directChatId,
+    employeeId: anna,
+    text: "Keep the migration reversible?",
+  });
+  await session.app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]?.webContents.send("workStatus:changed", {
+      reason: "message",
+    });
+  });
+  // Her question is the room's screen (a direct room has no progress card), read
+  // from the card's payload as the question itself.
+  await expect
+    .poll(() => roomLatestText(session.window, directChatId))
+    .toBe("Keep the migration reversible?");
+
+  // The wait shows once she stops working: "working" outranks "waiting".
+  await settleRun(session.window, anna, directChatId);
+  await expect.poll(() => workingChatIds(session.window)).toEqual([]);
+  const line = module(session.window)
+    .locator(".imb-ws-sr li")
+    .filter({ hasText: "Anna" });
+  await expect(line).toContainText("Waiting for the boss to decide…");
+  if ((await mode(session.window)) === "3d") {
+    await expect(
+      module(session.window).locator('.imb-ws-bubble[data-kind="waiting"]'),
+    ).toHaveCount(1);
+  } else {
+    await expect(
+      module(session.window).locator(".imb-ws-card-person.imb-is-waiting"),
+    ).toHaveCount(1);
+    await expect(
+      module(session.window).locator(".imb-ws-card").first(),
+    ).toContainText("Keep the migration reversible?");
+  }
+
+  // Answering it (the same call the card makes) clears the wait…
+  await answerAsk(session, directChatId, askId);
+  await expect(line).not.toContainText("Waiting for the boss to decide…");
+  if ((await mode(session.window)) === "3d") {
+    await expect(
+      module(session.window).locator('.imb-ws-bubble[data-kind="waiting"]'),
+    ).toHaveCount(0);
+  } else {
+    await expect(
+      module(session.window).locator(".imb-ws-card-person.imb-is-waiting"),
+    ).toHaveCount(0);
+  }
+  // …and the card stays the screen: the answer never stands in for it.
+  expect(await roomLatestText(session.window, directChatId)).toBe(
+    "Keep the migration reversible?",
+  );
+
+  // Answering wakes Anna; end that run.
+  await settleRun(session.window, anna, directChatId);
+});
+
+test("the waiting bubble in a direct room opens the card in that conversation", async () => {
+  const session = app!;
+  const anna = await createEmployee(session.window, "Anna", "Architect");
+  const directChatId = await session.window.evaluate(async (employeeId) => {
+    const api = (
+      window as unknown as {
+        imb: {
+          chats: { createDirect: (id: number) => Promise<{ id: number }> };
+        };
+      }
+    ).imb;
+    const chat = await api.chats.createDirect(employeeId);
+    return chat.id;
+  }, anna);
+  const questions = [
+    { id: "q1", text: "Keep the migration reversible?", type: "free" },
+  ];
+  const askId = seedAskMessage(session.dataRoot, {
+    chatId: directChatId,
+    employeeId: anna,
+    questions,
+  });
+  // The conversation keeps going after the card, so opening it normally lands on
+  // the tail — only a real jump puts the card back on screen.
+  await seedSessionTranscript(session, anna, directChatId, [
+    { role: "user", text: "start on the migration" },
+    {
+      role: "assistant",
+      toolCall: {
+        id: "call_ask",
+        name: "imb_ask",
+        arguments: { chatId: directChatId, questions: { questions } },
+      },
+    },
+    {
+      role: "toolResult",
+      toolCallId: "call_ask",
+      toolName: "imb_ask",
+      text: JSON.stringify({ id: askId }),
+    },
+    ...Array.from({ length: 30 }, (_unused, index) => ({
+      role: "assistant" as const,
+      text: `Step ${index}: ${"a long paragraph that keeps the transcript scrolling. ".repeat(3)}`,
+    })),
+  ]);
+  await session.reload();
+  await openBoard(session.window);
+
+  await startEmployeeRun(session.window, directChatId, anna);
+  await expectRoomCount(session.window, 1);
+  await settleRun(session.window, anna, directChatId);
+  await expect.poll(() => workingChatIds(session.window)).toEqual([]);
+  test.skip(
+    (await mode(session.window)) === "2d",
+    "no usable WebGL in this environment",
+  );
+  await focusOnlyRoom(session.window);
+
+  const bubble = module(session.window)
+    .locator('.imb-ws-bubble[data-kind="waiting"]')
+    .first();
+  await expect(bubble).toBeVisible();
+  await expect(bubble).toHaveAttribute("role", "button");
+  await bubble.click();
+
+  // It landed on the card inside the conversation's own transcript.
+  const thread = session.window.locator(".imb-thread");
+  await expect(thread).toBeVisible();
   const card = session.window.locator(`[data-message-id="${askId}"]`);
   await expect(card).toContainText("Keep the migration reversible?");
   await expect

@@ -1510,10 +1510,19 @@ export function ChatModule(): React.JSX.Element {
    * The request is dropped as soon as it is used, and it is only used once the
    * target chat is the selected one *and* its messages are loaded — before that
    * there is no row to land on.
+   *
+   * An employee direct chat's detail is the agent session, not this thread: its
+   * own view consumes the request (the question card is a row of that transcript),
+   * so this thread must not swallow it first.
    */
   useEffect(() => {
     if (pendingMessageReveal === null) return;
     if (pendingMessageReveal.chatId !== selectedId) return;
+    const selectedChat = chatsRef.current.find(
+      (item) => item.id === selectedId,
+    );
+    if (selectedChat !== undefined && selectedChat.directEmployeeId !== null)
+      return;
     if (
       !messages.some((message) => message.id === pendingMessageReveal.messageId)
     )

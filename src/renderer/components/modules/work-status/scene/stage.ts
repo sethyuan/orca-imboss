@@ -571,11 +571,11 @@ export function createWorkStatusStage(
         if (isNew && bubble !== null) {
           baseline.set(member.employeeId, bubble.messageId);
         }
-        // Only the assistant can ask the boss, and the card is about the room's
-        // group, so the wait belongs to the orchestrator's bubble.
-        const ask = member.orchestrator
-          ? (pendingAsks.get(room.chatId) ?? null)
-          : null;
+        // A wait belongs to whoever asked: the orchestrator in a task group (only
+        // the assistant asks there), or the employee itself in a direct chat, where
+        // the conversation *is* the room and the boss is right there.
+        const askable = member.orchestrator || room.kind === "direct";
+        const ask = askable ? (pendingAsks.get(room.chatId) ?? null) : null;
         const waiting =
           ask === null
             ? null

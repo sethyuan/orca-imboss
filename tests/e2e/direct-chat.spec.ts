@@ -7,7 +7,15 @@ import {
   createEmployee,
   detailPane,
   listRows,
+  readMessages,
 } from "./helpers/fixtures";
+import {
+  configureMockProvider,
+  settleRun,
+  startMockModel,
+} from "./helpers/mock-provider";
+import { seedSessionTranscript } from "./helpers/session-fixture";
+import { seedAskMessage } from "./helpers/work-status-fixtures";
 
 /**
  * Employee direct chats — a root conversation whose partner is one employee.
@@ -334,4 +342,198 @@ test("keyboard navigation scrolls the highlighted option into the panel", async 
   );
   expect(behaviours.length).toBeGreaterThan(0);
   expect(behaviours.every((behaviour) => behaviour === "auto")).toBe(true);
+});
+
+/**
+ * The question card an employee asks in its own direct chat, straight from the
+ * transcript.
+ *
+ * There is no `messages` thread in a direct chat to fold an `ask` into, so the
+ * session projection turns the `imb_ask` tool call into the card itself (the
+ * stored row its result names). These two cases drive that end to end: the card
+ * is interactive where the boss actually reads the conversation, and his answer
+ * comes back into the same transcript (see `formatAnswerPrompt`).
+ */
+test("an employee's question card is answered right in the direct chat's transcript", async () => {
+  const session = app!;
+  const { window } = session;
+  // A real model, so answering wakes the employee's session for real instead of
+  // failing into a run-error notice.
+  const mock = await startMockModel({ tokens: 6, delayMs: 10 });
+  await configureMockProvider(window, mock.port);
+  const name = "Ada";
+  const employeeId = await createEmployee(window, name);
+  const chatId = await createDirectChat(window, employeeId);
+  const questions = [
+    {
+      id: "q1",
+      text: "Ship the release?",
+      type: "single",
+      options: ["Yes", "No"],
+    },
+  ];
+  // What `imb_ask` stores when the employee asks: a card sent by that employee.
+  const askId = seedAskMessage(session.dataRoot, {
+    chatId,
+    employeeId,
+    questions,
+  });
+  // …and the session that produced it, as Pi persists it: the call, then the
+  // result whose `{ id }` addresses the stored card.
+  await seedSessionTranscript(session, employeeId, chatId, [
+    { role: "user", text: "please look at the release checklist" },
+    {
+      role: "assistant",
+      toolCall: {
+        id: "call_ask",
+        name: "imb_ask",
+        arguments: { chatId, questions: { questions } },
+      },
+    },
+    {
+      role: "toolResult",
+      toolCallId: "call_ask",
+      toolName: "imb_ask",
+      text: JSON.stringify({ id: askId }),
+    },
+  ]);
+  await session.reload();
+
+  const row = listRows(window).filter({ hasText: "1 question" });
+  await expect(row).toHaveCount(1);
+  await row.click();
+
+  const detail = detailPane(window);
+  const card = detail.locator(".imb-ask-card");
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("Ship the release?");
+  // One row for the card, none for the tool call it replaced.
+  await expect(detail.locator(".imb-session-tool-name")).toHaveCount(0);
+  // Its row is anchored by the stored message id, so a jump can address it.
+  await expect(detail.locator(`[data-message-id="${askId}"]`)).toHaveCount(1);
+
+  // The boss answers with the card's own controls, like anywhere else.
+  await card.getByRole("radio", { name: "Yes" }).check();
+  await card.getByRole("button", { name: "Submit answer" }).click();
+  await expect(card).toContainText("Answered");
+  await expect(card.locator(".imb-ask-submit")).toHaveCount(0);
+
+  // The answer is stored against the card…
+  const messages = await readMessages(window, chatId);
+  const answer = messages.find((message) => message.kind === "answer");
+  expect(answer).toBeDefined();
+  expect(JSON.parse(answer!.content)).toMatchObject({
+    askMessageId: askId,
+    answers: [{ questionId: "q1", selected: ["Yes"] }],
+  });
+
+  // …and it reaches the employee without a second row repeating it: the answer
+  // prompt is an internal delivery (projected as a batch separator), because this
+  // one card already shows the answers.
+  await expect(card).toHaveClass(/imb-ask-card-submitted/);
+  await expect(card.getByRole("radio", { name: "Yes" })).toBeChecked();
+  await expect(detail.locator(".imb-ask-card")).toHaveCount(1);
+  await expect(detail).not.toContainText(
+    "The boss answered your question card",
+  );
+
+  await settleRun(window, employeeId, chatId);
+  await mock.close();
+});
+
+/**
+ * A question and its answer are **one** card: after answering, the transcript must
+ * not additionally show the answer as its own row (the boss asked for exactly one
+ * card carrying his answers). The case above answers a free-choice card; this one
+ * writes the answer straight to the store — what a second window answering would
+ * produce — with notes, so the answered card's seeded state is covered too.
+ */
+test("an answered card stays a single card with the boss's notes in it", async () => {
+  const session = app!;
+  const { window } = session;
+  const mock = await startMockModel({ tokens: 6, delayMs: 10 });
+  await configureMockProvider(window, mock.port);
+  const employeeId = await createEmployee(window, "Nia");
+  const chatId = await createDirectChat(window, employeeId);
+  const questions = [{ id: "q1", text: "Ship it?", type: "free" }];
+  const askId = seedAskMessage(session.dataRoot, {
+    chatId,
+    employeeId,
+    questions,
+  });
+  await seedSessionTranscript(session, employeeId, chatId, [
+    { role: "user", text: "please look at the release checklist" },
+    {
+      role: "assistant",
+      toolCall: {
+        id: "call_ask",
+        name: "imb_ask",
+        arguments: { chatId, questions: { questions } },
+      },
+    },
+    {
+      role: "toolResult",
+      toolCallId: "call_ask",
+      toolName: "imb_ask",
+      text: JSON.stringify({ id: askId }),
+    },
+  ]);
+  await appendMessage(window, chatId, null, "(answering)");
+  await session.reload();
+  // The answer lands in the store (it was answered in another window / earlier).
+  await window.evaluate(
+    async (payload: string) => {
+      const [chat, ask, answers] = JSON.parse(payload) as [
+        number,
+        number,
+        object,
+      ];
+      const api = (
+        window as unknown as {
+          imb: {
+            messages: {
+              answer: (
+                chatId: number,
+                askMessageId: number,
+                answers: object,
+              ) => Promise<unknown>;
+            };
+          };
+        }
+      ).imb;
+      await api.messages.answer(chat, ask, answers);
+    },
+    JSON.stringify([
+      chatId,
+      askId,
+      {
+        answers: [{ questionId: "q1", text: "Yes" }],
+        supplement: "Do it tonight",
+      },
+    ]),
+  );
+  await session.reload();
+
+  // The conversation's preview is the answer now (the newest message).
+  const row = listRows(window).filter({ hasText: "1 answer" });
+  await expect(row).toHaveCount(1);
+  await row.click();
+
+  const detail = detailPane(window);
+  await expect(detail.locator(".imb-ask-card")).toHaveCount(1);
+  const card = detail.locator(".imb-ask-card");
+  await expect(card).toHaveClass(/imb-ask-card-submitted/);
+  // Everything the boss said lives in that one card: the free-text answer and his
+  // notes.
+  await expect(card.locator(".imb-ask-free")).toHaveValue("Yes");
+  await expect(card.locator(".imb-ask-supplement-input")).toHaveValue(
+    "Do it tonight",
+  );
+  await expect(card).toContainText("Answered");
+  await expect(detail).not.toContainText(
+    "The boss answered your question card",
+  );
+
+  await settleRun(window, employeeId, chatId);
+  await mock.close();
 });

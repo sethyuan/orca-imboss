@@ -1,4 +1,4 @@
-import type { MessageComment, MessageAttachment } from "./messages";
+import type { MessageComment, MessageAttachment, Message } from "./messages";
 
 /**
  * Renderer-facing projection of a persisted `(employee, chat)` agent session.
@@ -113,6 +113,25 @@ export type AgentSessionViewEntry =
        */
       kind: "interrupted";
       id: string;
+    }
+  | {
+      /**
+       * A question card the agent posted with `imb_ask`, in place of the tool call
+       * that produced it.
+       *
+       * The session view has no `messages` thread to fold an `ask` into, so the
+       * card is projected from the tool call: the stored `ask` row (resolved from
+       * the id its tool result returned) plus the answer that replies to it, if
+       * any. That makes the transcript itself the card's home — it stays readable
+       * after the answer (`answered` state), and `data-message-id` is the stored
+       * message id, so a jump can address it.
+       */
+      kind: "ask";
+      id: string;
+      /** The stored card; `content` is the question-set JSON (see `AskCard`). */
+      ask: Message;
+      /** The boss's answer, once he has answered; absent while it is pending. */
+      answer?: Message;
     }
   | {
       /** A context-compaction marker (summary text only). */

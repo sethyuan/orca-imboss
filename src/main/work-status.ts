@@ -18,6 +18,7 @@ import type {
 } from "@shared/types";
 import { listRunningSessions } from "./agent/session-queue";
 import * as dbEmployees from "./db/employees";
+import { parseAskQuestionText } from "./db/message-payload";
 import {
   listLatestMessageByChat,
   listLatestNotifyBySender,
@@ -202,13 +203,26 @@ function toPendingAsks(rows: RoomAskRow[]): WorkRoomAsk[] {
   }));
 }
 
+/**
+ * What a direct room shows for its newest message.
+ *
+ * A question card's body is the question-set JSON, so the card is reduced to the
+ * question it asks — the screen and the bubble show sentences, and an employee's
+ * card is the employee talking (`db/work-status.listPendingAsks` marks that
+ * same card as the room's wait).
+ */
 function toLatest(row: RoomLatestRow | undefined): WorkRoomLatest | null {
   if (row === undefined) return null;
+  const content =
+    row.kind === "ask"
+      ? (parseAskQuestionText(row.content) ?? "")
+      : row.content;
+  if (content.trim().length === 0) return null;
   return {
     messageId: row.messageId,
     employeeId: row.employeeId,
     kind: row.kind,
-    content: bubbleLabel(row.content),
+    content: bubbleLabel(content),
     at: row.at,
   };
 }
@@ -220,6 +234,10 @@ function toLatest(row: RoomLatestRow | undefined): WorkRoomLatest | null {
  * A direct chat has no notifying messages (its employee answers in its final text,
  * see `session-queue.recordDirectChatReply`), so this is what makes its turn show up
  * as a bubble like a task group's report does.
+ *
+ * A **question card** is that room's *wait*, not its news: the board already shows
+ * "waiting for the boss" (and that bubble is the way to the card), so repeating the
+ * question as a message bubble would cover the actionable one for its lifetime.
  */
 function directBubbles(
   directEmployeeId: number,
@@ -228,6 +246,7 @@ function directBubbles(
   if (latestMessage === null || latestMessage.employeeId !== directEmployeeId) {
     return [];
   }
+  if (latestMessage.kind === "ask") return [];
   return [
     {
       employeeId: directEmployeeId,

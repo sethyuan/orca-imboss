@@ -56,11 +56,19 @@ import {
 } from "../../src/main/attachment-prompt";
 import { initDatabase } from "../../src/main/db";
 import { createTeamToolDefinitions } from "../../src/main/agent/builtin-tools";
+import {
+  formatAnswerPrompt,
+  isAnswerPrompt,
+} from "../../src/main/agent/ask-answer-prompt";
 import { readSessionActivity } from "../../src/main/agent/session-queue";
 import { createEmployee } from "../../src/main/db/employees";
 import { normalizeRefName, wrapRefName } from "../../src/shared/ref-names";
 import { createChat, listTaskGroupsOf } from "../../src/main/db/chats";
-import { appendMessage, listMessages } from "../../src/main/db/messages";
+import {
+  appendMessage,
+  getMessageById,
+  listMessages,
+} from "../../src/main/db/messages";
 import { readWorkRooms } from "../../src/main/work-status";
 import { MAX_WORK_ROOMS } from "../../src/shared/constants/work-status";
 import { sweepTransferTempRoot } from "../../src/main/file-browser";
@@ -182,6 +190,10 @@ async function main(): Promise<void> {
     // `imb_ask` writes the group link the board reads the wait from — again only
     // reachable through the real tool.
     await runAskGroupChecks();
+
+    // `imb_ask` for an employee (its own direct chat only), and the answer that
+    // wakes it: both are real tool/handler writes no E2E case can produce.
+    await runDirectAskChecks();
 
     const server = await startRpcServer({
       config: { listen: "127.0.0.1:0", token: TOKEN, dataRoot, tls: null },
@@ -1228,6 +1240,222 @@ async function runAskGroupChecks(): Promise<void> {
     "only the attributed card reaches the board",
     mine.length === 1 && mine[0]?.messageId === inGroup.id,
     JSON.stringify(pending.pendingAsks),
+  );
+}
+
+/**
+ * `imb_ask` for an **employee**: granted in its own direct chat only, sent as
+ * that employee, and read back by the board as that room's wait.
+ *
+ * The grant is decided by two facts that must agree — `TeamToolOptions.directChat`
+ * (from the session spec) and the chat row itself — so both are asserted, plus
+ * the tool's own refusals and the answer's effect on the board. The card's place
+ * in the transcript (the `kind:"ask"` projection) is asserted by the E2E suite,
+ * which has a real session file to project.
+ */
+async function runDirectAskChecks(): Promise<void> {
+  const owner = createEmployee({
+    name: "Harness Direct Ash",
+    role: "Engineer",
+  }).id;
+  const direct = createChat("Harness direct chat", [owner], {
+    directEmployeeId: owner,
+  });
+  const root = createChat("Harness direct root", [0]);
+  const group = createChat("Harness direct group", [owner], {
+    fromChatId: root.id,
+  });
+  const env = { rootDir: tmpdir() };
+  const names = (tools: ReturnType<typeof createTeamToolDefinitions>) =>
+    tools.map((tool) => tool.name).join(", ");
+
+  const directTools = createTeamToolDefinitions({
+    env,
+    employeeId: owner,
+    chatId: direct.id,
+    directChat: true,
+  });
+  check(
+    "an employee gets imb_ask in its direct chat",
+    directTools.some((tool) => tool.name === "imb_ask"),
+    names(directTools),
+  );
+  const groupTools = createTeamToolDefinitions({
+    env,
+    employeeId: owner,
+    chatId: group.id,
+    directChat: false,
+  });
+  check(
+    "a task group session gets no imb_ask",
+    !groupTools.some((tool) => tool.name === "imb_ask"),
+    names(groupTools),
+  );
+  const mislabelled = createTeamToolDefinitions({
+    env,
+    employeeId: owner,
+    chatId: group.id,
+    directChat: true,
+  });
+  check(
+    "a chat that is nobody's direct chat grants nothing, whatever the spec says",
+    !mislabelled.some((tool) => tool.name === "imb_ask"),
+    names(mislabelled),
+  );
+
+  const askTool = directTools.find((tool) => tool.name === "imb_ask");
+  if (!askTool) throw new Error("the employee's direct tool set lacks imb_ask");
+  const questions = {
+    questions: [
+      { id: "q1", text: "Ship it?", type: "single", options: ["Yes", "No"] },
+    ],
+  };
+  const posted = toolResultJson(
+    await callTeamTool(askTool, "harness-direct-ask", {
+      chatId: direct.id,
+      questions,
+    }),
+  ) as { id: number };
+  const card = getMessageById(posted.id);
+  check(
+    "the card is sent by the employee that asked",
+    card?.senderEmployeeId === owner && card.kind === "ask",
+    `${card?.senderEmployeeId} / ${card?.kind}`,
+  );
+  check(
+    "and carries no task-group link (the conversation is its own room)",
+    card?.groupChatId === null,
+    String(card?.groupChatId),
+  );
+  check(
+    "its body is the question-set JSON the card renders",
+    card?.content === JSON.stringify(questions),
+    card?.content ?? "",
+  );
+  check(
+    "asking in another conversation is refused",
+    await (async () => {
+      try {
+        await callTeamTool(askTool, "harness-direct-ask-elsewhere", {
+          chatId: group.id,
+          questions,
+        });
+        return false;
+      } catch {
+        return true;
+      }
+    })(),
+  );
+
+  // The board: the wait belongs to the direct chat's own room.
+  const pending = readWorkRooms([{ employeeId: owner, chatId: direct.id }]);
+  const wait = pending.pendingAsks.filter(
+    (ask) => ask.groupChatId === direct.id,
+  );
+  check(
+    "an unanswered card in a direct chat puts the wait on that room",
+    wait.length === 1 &&
+      wait[0]?.messageId === posted.id &&
+      wait[0]?.chatId === direct.id,
+    JSON.stringify(pending.pendingAsks),
+  );
+  const room = pending.rooms.find(
+    (candidate) => candidate.chatId === direct.id,
+  );
+  check(
+    "and the room's screen shows the question, not the payload",
+    room?.latestMessage?.kind === "ask" &&
+      room.latestMessage.content === "Ship it?",
+    JSON.stringify(room?.latestMessage ?? null),
+  );
+
+  appendMessage(
+    direct.id,
+    null,
+    JSON.stringify({
+      answers: [{ questionId: "q1", text: "Yes" }],
+      askMessageId: posted.id,
+    }),
+    { kind: "answer" },
+  );
+  const answered = readWorkRooms([{ employeeId: owner, chatId: direct.id }]);
+  check(
+    "answering clears the wait",
+    !answered.pendingAsks.some((ask) => ask.groupChatId === direct.id),
+    JSON.stringify(answered.pendingAsks),
+  );
+  const answeredRoom = answered.rooms.find(
+    (candidate) => candidate.chatId === direct.id,
+  );
+  check(
+    "an answer never stands in for the conversation's content",
+    answeredRoom?.latestMessage?.content === "Ship it?",
+    JSON.stringify(answeredRoom?.latestMessage ?? null),
+  );
+
+  // The prompt that hands the answer back (a direct chat's employee reads it
+  // instead of an internal `imb_read_chat` wake, see `formatAnswerPrompt`).
+  const answerPayload = JSON.stringify({
+    answers: [
+      { questionId: "q1", selected: [], text: "Yes" },
+      { questionId: "q2", selected: ["macOS", "Linux"] },
+    ],
+    supplement: "Be quick",
+  });
+  const askContent = JSON.stringify({
+    questions: [
+      { id: "q1", text: "Ship it?" },
+      { id: "q2", text: "Which platforms?" },
+    ],
+  });
+  const promptText = formatAnswerPrompt(
+    { id: posted.id, content: askContent },
+    answerPayload,
+  );
+  check(
+    "the answer prompt names the card and both questions",
+    promptText.includes(`message ${posted.id}`) &&
+      promptText.includes("Ship it? → Yes") &&
+      promptText.includes("Which platforms? → macOS / Linux"),
+    promptText,
+  );
+  check(
+    "and carries the boss's notes",
+    promptText.includes("Additional notes from the boss: Be quick"),
+    promptText,
+  );
+  const notesOnly = formatAnswerPrompt(
+    { id: 7, content: askContent },
+    JSON.stringify({ answers: [], supplement: "Only this" }),
+  );
+  check(
+    "a notes-only answer is still a whole answer",
+    notesOnly.includes("Only this") && notesOnly.includes("message 7"),
+    notesOnly,
+  );
+  const unreadable = formatAnswerPrompt(
+    { id: 8, content: "not json" },
+    "not json either",
+  );
+  check(
+    "an unreadable payload degrades to the raw answer instead of throwing",
+    unreadable.includes("not json either"),
+    unreadable,
+  );
+
+  // The projection recognizes the composed prompt so the transcript keeps **one**
+  // card: the answer is delivered to the model, but the answered card above it
+  // already says the same thing (see `session-view.classifyWakePrompt`).
+  check(
+    "the answer prompt is recognized as internal delivery",
+    isAnswerPrompt(promptText) && isAnswerPrompt(notesOnly),
+    promptText.split("\n")[0],
+  );
+  check(
+    "a message the boss typed is not",
+    !isAnswerPrompt("ok, answered above") &&
+      !isAnswerPrompt("Ship it? → Yes") &&
+      !isAnswerPrompt(""),
   );
 }
 

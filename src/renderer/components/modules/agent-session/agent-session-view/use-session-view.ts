@@ -174,7 +174,7 @@ export function useSessionView(
   const { draftSurface } = options;
   // `resyncEpoch` re-reads/re-binds the session after an unresumable remote
   // event-stream gap; the hosts read the employee/chat title themselves.
-  const { resyncEpoch } = useApp();
+  const { resyncEpoch, pendingMessageReveal } = useApp();
   const [entries, setEntries] = useState<AgentSessionViewEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1028,11 +1028,43 @@ export function useSessionView(
   );
 
   /**
+   * Land on a question card another view asked for: the work-status board's
+   * "waiting for the boss" bubble points at the card to answer, and in a direct
+   * chat that card lives **here**, in the session transcript.
+   *
+   * One-shot, like the chat thread's own consumer: the request is dropped as soon
+   * as it is used, and only once the row exists — the card is projected from the
+   * session file, so the read that produces it may still be in flight when the
+   * request arrives.
+   */
+  useEffect(() => {
+    if (pendingMessageReveal === null) return;
+    if (pendingMessageReveal.chatId !== chatId) return;
+    const thread = threadRef.current;
+    if (thread === null) return;
+    const row = thread.querySelector<HTMLElement>(
+      `[data-message-id="${pendingMessageReveal.messageId}"]`,
+    );
+    if (row === null) return;
+    appStore.pendingMessageReveal = null;
+    scrollThreadToRow(thread, row, {
+      topGap: MY_JUMP_TOP_GAP,
+      beforeScroll: (target) => {
+        pinnedRef.current = false;
+        sessionScrollStore.set(sessionKeyStr, {
+          scrollTop: target,
+          pinned: false,
+        });
+      },
+      flash: row,
+    });
+  }, [pendingMessageReveal, chatId, entries, sessionKeyStr]);
+
+  /**
    * The panel's 「Go to bottom」: back to the newest content and resume following
    * it. The same end state as sending a message: `pinned` is set *before*
    * scrolling, so the follow effect keeps the view on the tail.
-   */
-  const jumpToLatest = useCallback((): void => {
+   */ const jumpToLatest = useCallback((): void => {
     const el = threadRef.current;
     if (el === null) return;
     pinnedRef.current = true;
@@ -1180,6 +1212,10 @@ export function useSessionView(
     resolveMention,
     entries,
     loading,
+    // A question card in this transcript is answered through `messages:answer`,
+    // and the projection only grows the answer once the row exists: re-reading
+    // it is what turns the card into its answered state.
+    reload: () => void loadEntries(),
     liveBlocks,
     pending,
     error,

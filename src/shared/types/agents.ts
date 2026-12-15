@@ -21,4 +21,10 @@ export interface TeamToolOptions {
   chatId: number;
   /** Employee's configured MCP/tool selection; may include built-in opt-in markers. */
   mcp?: string[];
+  /**
+   * This session is the boss's own 1:1 conversation with `employeeId`
+   * (`chats.direct_employee_id`), which is the only place an employee gets
+   * `imb_ask` — asking the boss only makes sense with him right there.
+   */
+  directChat?: boolean;
 }

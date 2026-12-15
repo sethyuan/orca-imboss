@@ -201,6 +201,50 @@ export function getMessageById(id: number): Message | null {
   return row ? toMessage(row) : null;
 }
 
+/** Answers read after one card before giving up (conversations are short). */
+const ANSWER_LOOKAHEAD = 50;
+
+/**
+ * The `answer` message that replies to the question card `askId`, or null while
+ * the boss has not answered it.
+ *
+ * Same pairing rule the thread uses (`renderer/.../chat/ask-answer.ts`
+ * `pairAskAnswers`) and the work-status board applies (`db/work-status.ts`
+ * `answersAsk`): an answer stamped with `askMessageId` is authoritative, and an
+ * answer written before that link existed claims the card it follows. Only rows
+ * after the card are considered, and the first match wins — a second answer to the
+ * same card is a separate message, not this card's state.
+ */
+export function findAnswerForAsk(askId: number): Message | null {
+  const ask = getMessageById(askId);
+  if (ask === null || ask.kind !== "ask") return null;
+  const rows = getDB()
+    .prepare(
+      "SELECT * FROM messages WHERE chat_id = ? AND kind = 'answer' AND id > ? " +
+        "ORDER BY id ASC LIMIT ?",
+    )
+    .all(ask.chatId, askId, ANSWER_LOOKAHEAD) as MessageRow[];
+  let legacy: Message | null = null;
+  for (const row of rows) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.content);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null) continue;
+    const record = parsed as Record<string, unknown>;
+    if (!Array.isArray(record["answers"])) continue;
+    const linked = record["askMessageId"];
+    if (typeof linked === "number") {
+      if (linked === askId) return toMessage(row);
+      continue;
+    }
+    if (legacy === null) legacy = toMessage(row);
+  }
+  return legacy;
+}
+
 /**
  * Distinct conversation ids referenced by a `chat` attachment on any
  * null-sender (user) message of a chat. Used by `imb_read_chat` to authorize a

@@ -3,8 +3,10 @@ import { t } from "@shared/l10n";
 import type { AgentSessionViewEntry } from "@shared/types";
 import { useCallback, useEffect, useState } from "react";
 import { cls } from "reactutils";
-import { appStore } from "../../../../app-store";
+import { appStore, useApp } from "../../../../app-store";
 import type { CommentSurface } from "../../../../comment-draft";
+import { AskCard } from "../../chat/ask-card";
+import { formatMessageTime } from "../../chat/relative-time";
 import { IconButton } from "../../../icon-button";
 import { IconChevronDown, IconChevronUp } from "../../../icons";
 import { Markdown } from "../../../markdown";
@@ -124,6 +126,7 @@ export function SessionThread({
     resolveMention,
     entries,
     loading,
+    reload,
     liveBlocks,
     pending,
     threadRef,
@@ -138,6 +141,9 @@ export function SessionThread({
     withdrawPending,
     openConversationById,
   } = view;
+  // Read from the store (not `getLocale()`) so a language switch re-renders the
+  // hover timestamp of a question card.
+  const { locale } = useApp();
 
   return (
     <ImageAnnotationContext.Provider value={annotation}>
@@ -175,6 +181,8 @@ export function SessionThread({
                     chatId={chatId}
                     isThinkingOpen={isThinkingOpen}
                     onToggleThinking={onToggleThinking}
+                    locale={locale}
+                    onAskAnswered={reload}
                   />
                 ))}
                 {liveBlocks.map((block) => (
@@ -231,6 +239,8 @@ function SessionEntry({
   chatId,
   isThinkingOpen,
   onToggleThinking,
+  locale,
+  onAskAnswered,
 }: {
   entry: AgentSessionViewEntry;
   /** True for the first rendered entry (some markers are skipped there). */
@@ -243,11 +253,29 @@ function SessionEntry({
    *  boss's own choice, then the streaming default). */
   isThinkingOpen: (key: string, fallback: boolean) => boolean;
   onToggleThinking: (key: string, next: boolean) => void;
+  /** Locale of the viewer, for a card's hover timestamp. */
+  locale: string;
+  /** Re-read the projection once a question card has been answered. */
+  onAskAnswered: () => void;
 }): React.JSX.Element | null {
   switch (entry.kind) {
     case "wake":
       // A batch boundary above the first entry has nothing to separate.
       return first ? null : <SessionDivider />;
+    case "ask":
+      // The card a `imb_ask` call posted, projected in place of that call (see
+      // `session-view.ts`). It is interactive here exactly like a card in a
+      // messages thread: the answer goes through `messages:answer`, which wakes
+      // the employee that asked.
+      return (
+        <AskCard
+          message={entry.ask}
+          answer={entry.answer}
+          onAnswered={onAskAnswered}
+          resolveMention={resolveMention}
+          timeLabel={formatMessageTime(entry.ask.createdAt, locale)}
+        />
+      );
     case "user":
       return (
         <SessionUserRow entry={entry} employeeId={employeeId} chatId={chatId} />

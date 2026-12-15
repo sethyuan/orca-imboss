@@ -58,7 +58,9 @@ interface TestBridge {
       content: string,
       comments?: unknown[],
     ): Promise<unknown>;
-    list(chatId: number): Promise<Array<{ id: number; content: string }>>;
+    list(
+      chatId: number,
+    ): Promise<Array<{ id: number; kind?: string; content: string }>>;
   };
   theme: {
     get(): Promise<{ mode: string; color: string }>;
@@ -139,11 +141,11 @@ export async function appendMessage(
   );
 }
 
-/** The stored messages of a chat, in conversation order (id + content). */
+/** The stored messages of a chat, in conversation order (id, kind + content). */
 export async function readMessages(
   window: Page,
   chatId: number,
-): Promise<Array<{ id: number; content: string }>> {
+): Promise<Array<{ id: number; kind?: string; content: string }>> {
   return await window.evaluate(async (id: number) => {
     const imb = (window as unknown as PageWindow).imb;
     return await imb.messages.list(id);

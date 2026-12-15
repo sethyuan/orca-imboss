@@ -563,6 +563,7 @@ export class AgentSession {
           // Includes built-in opt-in markers (e.g. `builtin:imb_set_cronjob`)
           // alongside any MCP server names.
           mcp: spec.mcpServerNames,
+          directChat: spec.directChat,
         })
       : [];
     const customTools: AnyPiTool[] = [...shellTools, ...teamTools];

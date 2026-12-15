@@ -78,15 +78,14 @@ import { listSkills } from "./skills";
  * `imb_add_participant`, `imb_list_employees`, `imb_toolset`,
  * `imb_progress`, `imb_ask`, `imb_get_employee_stat`, `imb_interrupt`) plus
  * `imb_send_message` and `imb_read_chat`; a participant gets
- * `imb_send_message` and `imb_read_chat`, plus `imb_set_cronjob` and/or
- * `imb_remove_cronjob` and/or `imb_generate_image` when the employee opted in
- * via their "Linked MCP" list. The assistant gets those three tools
- * unconditionally: its `mcp` list is immutable, so it can never be gated the
- * way employees are.
- * `imb_progress`, `imb_ask`, `imb_get_employee_stat` and `imb_interrupt` are
- * assistant-only: employees exchange questions and answers as plain text
- * messages, and only the assistant supervises and redirects them. All agent
- * runs are serialized per
+ * `imb_send_message` and `imb_read_chat`, plus `imb_ask` in its own **direct
+ * chat** with the boss and `imb_set_cronjob` / `imb_remove_cronjob` /
+ * `imb_generate_image` when the employee opted in via their "Linked MCP" list.
+ * The assistant gets those three tools unconditionally: its `mcp` list is
+ * immutable, so it can never be gated the way employees are.
+ * `imb_progress`, `imb_get_employee_stat` and `imb_interrupt` are
+ * assistant-only: only the assistant supervises and redirects employees. All
+ * agent runs are serialized per
  * (employee, chat) via the session queue.
  * `createTeamToolDefinitions` captures the calling agent's identity so
  * `imb_read_chat` knows who is reading and internal sends know who is sending.
@@ -194,6 +193,12 @@ async function performSendMessage(
      * kinds that alert by default.
      */
     alert?: string | null;
+    /**
+     * Notification title instead of the conversation's own (see
+     * `NotifyAlertOptions.title`) — a direct chat's title is the boss's own first
+     * message, so the sender's name is what identifies who is talking.
+     */
+    alertTitle?: string;
     skipSenderCheck?: boolean;
   },
 ): Promise<Message> {
@@ -247,7 +252,11 @@ async function performSendMessage(
   // `ask` always alert, every other kind only with an explicit `alert` (see
   // `deriveAlertText`). Root-chat and mute gating live in `notifyAlert`, and the
   // unread counter is bumped exactly once, by `appendMessage` above.
-  if (alertText.length > 0) notifyAlert(input.chatId, alertText);
+  if (alertText.length > 0) {
+    notifyAlert(input.chatId, alertText, {
+      ...(input.alertTitle === undefined ? {} : { title: input.alertTitle }),
+    });
+  }
 
   for (const pid of input.notify ?? []) {
     if (!chat.participants.includes(pid)) continue;
@@ -1462,15 +1471,21 @@ function addParticipantTool(env: AgentEnvironment): AnyPiTool {
 }
 
 /**
- * `imb_ask` — assistant-only: post a structured question set for the boss.
+ * `imb_ask` — post a structured question set for the boss.
  *
- * Reserved for decisions only the boss can make. The sender is always the
- * assistant (id 0) and there is no `notify` — the boss is a human, not an
- * employee. Posting the card alerts him automatically: `ask` is one of the two
- * kinds that raise an OS notification without being asked (see
- * `deriveAlertText`), and an explicit `alert` replaces the derived text. The
- * boss answers through the AskCard UI, which appends a `kind:"answer"` message
- * and wakes the assistant.
+ * Reserved for decisions only the boss can make. There is no `notify` — the boss
+ * is a human, not an employee. Posting the card alerts him automatically: `ask`
+ * is one of the two kinds that raise an OS notification without being asked (see
+ * `deriveAlertText`), and an explicit `alert` replaces the derived text. The boss
+ * answers through the AskCard UI, which appends a `kind:"answer"` message and
+ * wakes the card's sender.
+ *
+ * **Two callers.** The assistant (id 0) asks in any chat and has done so since the
+ * tool existed. An employee only gets this tool inside its own **direct chat**
+ * with the boss (`createTeamToolDefinitions`), where the sender is that employee,
+ * the card must land in that same conversation, and the answer wakes it there.
+ * Every assistant-specific behaviour is keyed off `callerEmployeeId`, so the
+ * assistant's card stays byte-identical.
  *
  * The card always offers an "additional notes" field after the last question,
  * so an answer may carry a top-level `supplement` string next to `answers`: the
@@ -1480,13 +1495,26 @@ function addParticipantTool(env: AgentEnvironment): AnyPiTool {
  * The card also records the task group it is about (see `ask-group.ts`): the room
  * of that group shows "waiting for the boss" on the work-status board until the
  * answer exists, so the link is written with the card rather than guessed later.
+ * A card posted in a direct chat has no task group to link — the conversation is
+ * its own room (see `db/work-status.listPendingAsks`).
  */
-function askTool(env: AgentEnvironment, callingChatId: number): AnyPiTool {
+function askTool(
+  env: AgentEnvironment,
+  callingChatId: number,
+  callerEmployeeId: number,
+): AnyPiTool {
+  const isAssistant = callerEmployeeId === ASSISTANT_ID;
   return {
     name: "imb_ask",
     label: "Ask the boss",
     description:
-      "Post a question set for the boss into a chat. Each question offers candidate options " +
+      (isAssistant
+        ? "Post a question set for the boss into a chat. "
+        : "Ask the boss a structured question set in this conversation — your direct chat with him. " +
+          "The card shows the questions and he answers them here. Use it only when a decision is " +
+          "genuinely his; anything you can decide yourself, decide. Ask, then END YOUR TURN: his " +
+          "answer arrives as a message in this conversation and wakes you. ") +
+      "Each question offers candidate options " +
       "and/or a free-form answer; the message body is the JSON serialization of the question set. " +
       "Each question's `type` picks the answer mode: `single` renders radio buttons (one choice), " +
       "`multiple` renders checkboxes (several choices), and `free` renders a free-text field (also " +
@@ -1560,8 +1588,27 @@ function askTool(env: AgentEnvironment, callingChatId: number): AnyPiTool {
         attachmentTotal?: number;
         alert?: string | null;
       };
-      const wakeGroup = readWakeGroup(ASSISTANT_ID, callingChatId);
+      const wakeGroup = readWakeGroup(callerEmployeeId, callingChatId);
       const postedInto = dbChats.getChat(input.chatId);
+      // An employee asks from inside its own direct chat: the card belongs to the
+      // conversation it is being asked in (that is where the boss reads and
+      // answers it), so a different chat is a mistake to refuse, not to honour.
+      if (!isAssistant) {
+        if (input.chatId !== callingChatId) {
+          throw new Error(
+            `You can only ask the boss in this conversation (chat ${callingChatId}); ` +
+              `\`chatId\` must be ${callingChatId}.`,
+          );
+        }
+        if (
+          postedInto === null ||
+          postedInto.directEmployeeId !== callerEmployeeId
+        ) {
+          throw new Error(
+            "You can only ask the boss in your direct conversation with him.",
+          );
+        }
+      }
       const groupChatId = resolveAskGroup({
         postedChatId: input.chatId,
         postedChatIsGroup:
@@ -1571,8 +1618,15 @@ function askTool(env: AgentEnvironment, callingChatId: number): AnyPiTool {
         wakeGroupRootId:
           wakeGroup === null ? null : dbChats.getRootChatId(wakeGroup),
       });
+      // A direct chat's notification is announced as the employee who asks, the
+      // same way its replies are (the conversation's title is usually the boss's
+      // own first message, which says nothing about who is asking).
+      const alertTitle =
+        postedInto !== null && postedInto.directEmployeeId !== null
+          ? (dbEmployees.getEmployee(callerEmployeeId)?.name ?? undefined)
+          : undefined;
       const message = await performSendMessage(env, {
-        senderEmployeeId: ASSISTANT_ID,
+        senderEmployeeId: callerEmployeeId,
         chatId: input.chatId,
         kind: "ask",
         content: JSON.stringify(input.questions),
@@ -1584,6 +1638,7 @@ function askTool(env: AgentEnvironment, callingChatId: number): AnyPiTool {
         attachments: input.attachments,
         attachmentTotal: input.attachmentTotal,
         alert: input.alert,
+        ...(alertTitle === undefined ? {} : { alertTitle }),
       });
       return toolResult({ id: message.id });
     },
@@ -2080,9 +2135,7 @@ export function createTeamToolDefinitions(
     // Progress cards are assistant-only: the tool hardcodes the sender to the
     // assistant and participants have no way to post one (they lack `steps`).
     tools.push(progressTool(env, chatId));
-    // `imb_ask` is assistant-only (it asks the boss); employees exchange
-    // questions and answers as plain text messages.
-    tools.push(askTool(env, chatId));
+    tools.push(askTool(env, chatId, employeeId));
     // Status + intervention are assistant-only orchestration tools: they are how
     // the assistant sees what an employee is doing right now and aborts its
     // current turn to redirect it. Employees must never get them — this
@@ -2108,6 +2161,18 @@ export function createTeamToolDefinitions(
       mcp.includes(BUILTIN_GENERATE_IMAGE_MARKER)
     ) {
       tools.push(generateImageTool(employeeId));
+    }
+    // `imb_ask` in an employee's own **direct chat** only: that is the one
+    // conversation where the boss is the person being spoken to (a task group
+    // has its own assigner, and a question card there would be read by
+    // teammates). `directChat` comes from the session spec
+    // (`chats.direct_employee_id`), which no tool argument can influence; the
+    // chat row is re-checked here because a warm session can outlive a chat row.
+    if (
+      options.directChat === true &&
+      dbChats.getChat(chatId)?.directEmployeeId === employeeId
+    ) {
+      tools.push(askTool(env, chatId, employeeId));
     }
   }
   tools.push(sendMessageTool(env));

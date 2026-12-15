@@ -41,6 +41,29 @@ const IMAGE_STATUSES: readonly ImageGenStatus[] = [
 ];
 
 /**
+ * The readable text of a question card's first question, or `null` when the
+ * payload cannot be read as a question set.
+ *
+ * A card's `content` is the whole question-set JSON, which is the model's
+ * addressing scheme, not something to draw anywhere a message is shown as a
+ * sentence (the work-status screen and bubble do exactly that).
+ */
+export function parseAskQuestionText(raw: string): string | null {
+  if (!raw) return null;
+  const parsed = parseJsonObject(raw);
+  const questions = parsed["questions"];
+  if (!Array.isArray(questions)) return null;
+  for (const item of questions) {
+    if (typeof item !== "object" || item === null) continue;
+    const text = (item as Record<string, unknown>)["text"];
+    if (typeof text === "string" && text.trim().length > 0) {
+      return text.trim();
+    }
+  }
+  return null;
+}
+
+/**
  * Read the optional linked group chat id stored alongside the step list.
  * Stored values are never trusted: only a safe positive integer surfaces,
  * anything else (including absence) becomes `null`.

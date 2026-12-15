@@ -21,10 +21,76 @@ import type { LaunchedApp } from "./app";
  * {"type":"message","id":…,"parentId":…,"timestamp":…,"message":{"role":…,"content":[…],"timestamp":…}}
  * ```
  */
-export interface SessionMessageSpec {
-  role: "user" | "assistant";
-  /** Concatenated `text` blocks of the message (what the projection reads). */
-  text: string;
+export type SessionMessageSpec =
+  | {
+      role: "user" | "assistant";
+      /** Concatenated `text` blocks of the message (what the projection reads). */
+      text?: string;
+      /**
+       * One tool call the assistant message carries (projected as a tool row,
+       * or — for `imb_ask` — as the question card, once its result names the
+       * stored card).
+       */
+      toolCall?: { id: string; name: string; arguments: unknown };
+    }
+  | {
+      /** A tool result for a previous call. */
+      role: "toolResult";
+      toolCallId: string;
+      toolName: string;
+      /**
+       * The payload the tool returned (`imb_ask` returns the stored message id,
+       * which is how the card is resolved).
+       */
+      text: string;
+      isError?: boolean;
+    };
+
+/** The `message` object of one spec line, in Pi's persisted shape. */
+function messageOf(spec: SessionMessageSpec, at: number): unknown {
+  if (spec.role === "toolResult") {
+    return {
+      role: "toolResult",
+      toolCallId: spec.toolCallId,
+      toolName: spec.toolName,
+      content: [{ type: "text", text: spec.text }],
+      details: {},
+      isError: spec.isError === true,
+      timestamp: at,
+    };
+  }
+  const content: unknown[] = [];
+  if (spec.text !== undefined && spec.text.length > 0) {
+    content.push({ type: "text", text: spec.text });
+  }
+  if (spec.toolCall !== undefined) {
+    content.push({
+      type: "toolCall",
+      id: spec.toolCall.id,
+      name: spec.toolCall.name,
+      arguments: spec.toolCall.arguments,
+    });
+  }
+  if (spec.role === "user") return { role: "user", content, timestamp: at };
+  // An assistant message must carry Pi's usage bookkeeping: a seeded transcript
+  // without it fails its first real turn (the app crashes merging usage).
+  return {
+    role: "assistant",
+    content,
+    api: "openai-completions",
+    provider: "mock",
+    model: "mock-model",
+    usage: {
+      input: 1,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 1,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: spec.toolCall === undefined ? "stop" : "toolUse",
+    timestamp: at,
+  };
 }
 
 export async function seedSessionTranscript(
@@ -56,11 +122,7 @@ export async function seedSessionTranscript(
         id,
         parentId,
         timestamp: now,
-        message: {
-          role: message.role,
-          content: [{ type: "text", text: message.text }],
-          timestamp: Date.parse(now) + index,
-        },
+        message: messageOf(message, Date.parse(now) + index),
       }),
     );
     parentId = id;

@@ -138,19 +138,26 @@ export function appendProgressCard(
 }
 
 /**
- * Seed the question card the assistant asked **inside a task group**, so its answer
- * is what wakes the assistant from that group.
+ * Seed a stored question card.
  *
- * This is the one fixture that reaches the app's real wake path: `messages:answer`
- * resolves the ask's sender (the assistant, id 0) and wakes it with `wakeAgent`,
- * which redirects a task group wake to the root chat and records the group. Nothing
- * else in the test suite can produce a group wake — only an agent tool call can.
+ * The default shape mirrors the assistant asking inside a task group (sender 0,
+ * one free-text question, linked to the group), which is the one fixture that
+ * reaches the app's real wake path: `messages:answer` resolves the ask's sender
+ * and wakes it with `wakeAgent` (a task group wake is redirected to the root chat,
+ * and the group is recorded). Nothing else in the suite can produce a group wake —
+ * only an agent tool call can.
+ *
+ * An employee's card in its own direct chat (`employeeId` + `questions`, no
+ * `groupChatId`) is what `imb_ask` writes there.
  */
 export function seedAskMessage(
   dataRoot: string,
   input: {
     chatId: number;
-    text: string;
+    /** The first question's text; required when `questions` is omitted. */
+    text?: string;
+    /** Full question set (overrides `text`); the card's own JSON payload. */
+    questions?: unknown[];
     /**
      * Task group the card reports on — what `imb_ask` writes when the assistant
      * asks about a group from the boss's chat (`steps.chatId`, the same link a
@@ -158,20 +165,24 @@ export function seedAskMessage(
      * in *that* room.
      */
     groupChatId?: number;
+    /** Who asks; the assistant unless an employee asked in its direct chat. */
+    employeeId?: number;
   },
 ): number {
+  const questions = input.questions ?? [
+    { id: "q1", text: input.text ?? "", type: "free" },
+  ];
   const db = new Database(join(dataRoot, "db", "imboss.db"));
   try {
     const result = db
       .prepare(
         "INSERT INTO messages (chat_id, sender_employee_id, kind, content, steps, created_at) " +
-          "VALUES (?, 0, 'ask', ?, ?, ?)",
+          "VALUES (?, ?, 'ask', ?, ?, ?)",
       )
       .run(
         input.chatId,
-        JSON.stringify({
-          questions: [{ id: "q1", text: input.text, type: "free" }],
-        }),
+        input.employeeId ?? 0,
+        JSON.stringify({ questions }),
         input.groupChatId === undefined
           ? null
           : JSON.stringify({ chatId: input.groupChatId }),

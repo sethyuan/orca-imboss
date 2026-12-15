@@ -3,6 +3,8 @@ import { READ_CHAT_PROMPT } from "@shared/constants/prompts";
 import { existsSync } from "fs";
 import { isAbsolute } from "path";
 import { wakeAgent } from "../agent/session-queue";
+import { formatAnswerPrompt } from "../agent/ask-answer-prompt";
+import * as dbChats from "../db/chats";
 import * as dbMessages from "../db/messages";
 import { agentPrompt, validateAttachmentsPayload } from "../attachment-prompt";
 import { validateCommentsPayload } from "../comment-prompt";
@@ -108,10 +110,19 @@ export function registerMessageHandlers(bind: Binder): void {
         // The attachment list rides along so the model opens the files instead
         // of replying "got it" without reading them (`imb_read_chat` would also
         // carry them, this just makes it impossible to miss).
+        //
+        // An answer to a card asked **inside** the conversation the asker runs in
+        // (an employee's direct chat) is delivered as the answer itself: the
+        // generic "call `imb_read_chat`" prompt is projected as a bare wake
+        // separator there, so the boss would never see his own answer. See
+        // `formatAnswerPrompt`.
+        const prompt = isDirectChat(safeChatId)
+          ? formatAnswerPrompt(ask, JSON.stringify(payload))
+          : READ_CHAT_PROMPT;
         void wakeAgent(
           ask.senderEmployeeId,
           safeChatId,
-          agentPrompt(READ_CHAT_PROMPT, safeAttachments),
+          agentPrompt(prompt, safeAttachments),
           { mode: "steer" },
         );
       }
@@ -165,6 +176,15 @@ export function registerMessageHandlers(bind: Binder): void {
       getRevealer().showItemInFolder(path);
     },
   );
+}
+
+/**
+ * `true` when `chatId` is the boss's own 1:1 conversation with one employee
+ * (`Chat.directEmployeeId`) — the one case where a message the boss writes lives
+ * in the same conversation as the employee's agent session.
+ */
+function isDirectChat(chatId: number): boolean {
+  return dbChats.getChat(chatId)?.directEmployeeId != null;
 }
 
 /**

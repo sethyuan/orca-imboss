@@ -57,7 +57,13 @@ export interface RoomBubbleRow {
   at: number;
 }
 
-/** The newest unanswered question card of one task group. */
+/**
+ * The newest unanswered question card of one room.
+ *
+ * `chatId` is the chat the card is posted in (the assistant's card lives in the
+ * boss's chat, a direct chat's card in that direct chat), `groupChatId` the room
+ * the wait belongs to — a task group, or the direct chat itself.
+ */
 export interface RoomAskRow {
   chatId: number;
   groupChatId: number;
@@ -262,6 +268,9 @@ export interface RoomLatestRow {
   at: number;
 }
 
+/** Message kinds a direct room can show as its latest message. */
+const DISPLAYABLE_LATEST_KINDS = ["text", "image", "ask"] as const;
+
 /**
  * The newest message of every given chat.
  *
@@ -269,12 +278,18 @@ export interface RoomLatestRow {
  * now (a direct chat has no progress card), and that message becomes the
  * employee's bubble when the employee wrote it. One grouped query rather than a
  * newest-first scan, bounded by `idx_messages_chat_created`.
+ *
+ * Only kinds that read as a message count (`DISPLAYABLE_LATEST_KINDS`): an
+ * `answer`'s body is the answers JSON and an app notice (`error`,
+ * `interrupted`, `ack`) is not conversation, so neither may stand in for the
+ * conversation's content — the newest readable message is the honest one.
  */
 export function listLatestMessageByChat(
   chatIds: readonly number[],
 ): RoomLatestRow[] {
   const result: RoomLatestRow[] = [];
   const ids = chatIds.filter((id) => Number.isSafeInteger(id) && id > 0);
+  const kinds = DISPLAYABLE_LATEST_KINDS.map(() => "?").join(", ");
   for (const part of chunk(ids, CHUNK)) {
     if (part.length === 0) continue;
     const rows = getDB()
@@ -285,10 +300,11 @@ export function listLatestMessageByChat(
              SELECT chat_id, MAX(id) AS max_id
                FROM messages
               WHERE chat_id IN (${part.map(() => "?").join(",")})
+                AND kind IN (${kinds})
               GROUP BY chat_id
            ) latest ON latest.max_id = m.id`,
       )
-      .all(...part) as Array<{
+      .all(...part, ...DISPLAYABLE_LATEST_KINDS) as Array<{
       id: number;
       chat_id: number;
       sender_employee_id: number | null;
@@ -343,14 +359,19 @@ function answersAsk(content: string, askId: number): boolean {
 }
 
 /**
- * The question cards nobody answered yet, one per task group (its newest card —
- * an older card of the same group never outlives it on the board).
+ * The question cards nobody answered yet, one per room (its newest card — an
+ * older card of the same room never outlives it on the board).
  *
- * A card only counts when it names the group it reports on (written by `imb_ask`
- * as the `steps` blob's `chatId`, the same link progress cards use): a card with
- * no group — a question about the boss's chat itself — belongs to no room, and
- * guessing one would put the wait on the wrong door. The group must still exist as
- * a task group, so a card left behind by a deleted group never surfaces.
+ * A **task group's** card counts only when it names the group it reports on
+ * (written by `imb_ask` as the `steps` blob's `chatId`, the same link progress
+ * cards use): a card with no group — a question about the boss's chat itself —
+ * belongs to no room, and guessing one would put the wait on the wrong door. The
+ * group must still exist as a task group, so a card left behind by a deleted
+ * group never surfaces.
+ *
+ * A card posted in a **direct chat** (`chats.direct_employee_id`) needs no link:
+ * the conversation is its own room, and the wait belongs to the employee the boss
+ * is talking to there.
  *
  * A full walk of the `ask` rows is affordable (cards are rare — a handful in a
  * chat's life) and bounded by `idx_messages_ask`.
@@ -376,14 +397,23 @@ export function listPendingAsks(): RoomAskRow[] {
   const groupExists = db.prepare(
     "SELECT 1 FROM chats WHERE id = ? AND from_chat_id IS NOT NULL",
   );
+  const directChatExists = db.prepare(
+    "SELECT 1 FROM chats WHERE id = ? AND direct_employee_id IS NOT NULL",
+  );
 
   const result: RoomAskRow[] = [];
   const claimed = new Set<number>();
   for (const card of cards) {
-    const groupChatId = parseGroupChatId(card.steps);
-    if (groupChatId === null || claimed.has(groupChatId)) continue;
-    claimed.add(groupChatId);
-    if (groupExists.get(groupChatId) === undefined) continue;
+    const linked = parseGroupChatId(card.steps);
+    let roomChatId = linked;
+    if (roomChatId === null) {
+      // No link: only a direct chat can claim the card, and as its own room.
+      if (directChatExists.get(card.chat_id) === undefined) continue;
+      roomChatId = card.chat_id;
+    }
+    if (claimed.has(roomChatId)) continue;
+    claimed.add(roomChatId);
+    if (linked !== null && groupExists.get(linked) === undefined) continue;
     const replies = answers.all(
       card.chat_id,
       card.id,
@@ -392,7 +422,7 @@ export function listPendingAsks(): RoomAskRow[] {
     if (replies.some((reply) => answersAsk(reply.content, card.id))) continue;
     result.push({
       chatId: card.chat_id,
-      groupChatId,
+      groupChatId: roomChatId,
       messageId: card.id,
       at: card.created_at,
     });
