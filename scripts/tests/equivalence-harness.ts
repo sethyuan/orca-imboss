@@ -54,7 +54,7 @@ import {
   agentPrompt,
   splitAttachmentPrompt,
 } from "../../src/main/attachment-prompt";
-import { initDatabase } from "../../src/main/db";
+import { getDB, initDatabase } from "../../src/main/db";
 import { createTeamToolDefinitions } from "../../src/main/agent/builtin-tools";
 import {
   formatAnswerPrompt,
@@ -70,13 +70,27 @@ import {
   listMessages,
 } from "../../src/main/db/messages";
 import { readWorkRooms } from "../../src/main/work-status";
+import {
+  listLatestProgressByGroup,
+  listPendingAsks,
+} from "../../src/main/db/work-status";
+import {
+  listLatestInterruptedByGroup,
+  listTaskGroups,
+} from "../../src/main/db/task-groups";
+import {
+  forgetTaskProgressReminders,
+  runTaskProgressReminderPass,
+  type TaskProgressReminderDeps,
+} from "../../src/main/task-progress-reminder";
 import { forgetWorkedChats } from "../../src/main/work-status-linger";
 import type { RunningSessionRef } from "../../src/main/work-status-runs";
 import {
   MAX_WORK_ROOMS,
   ROOM_LINGER_MS,
 } from "../../src/shared/constants/work-status";
-import type { WorkRoomsPayload } from "../../src/shared/types";
+import { TASK_PROGRESS_REMINDER_INTERVAL_MS } from "../../src/shared/constants/task-progress-reminder";
+import type { MessageStep, WorkRoomsPayload } from "../../src/shared/types";
 import { sweepTransferTempRoot } from "../../src/main/file-browser";
 import { registerRemoteHandlers } from "../../src/main/ipc";
 import { initLocale } from "../../src/main/locale";
@@ -187,6 +201,12 @@ async function main(): Promise<void> {
     // lists) across chats — also unreachable from the E2E suite without a model,
     // so its rules are asserted here against the real queries.
     runWorkStatusChecks();
+
+    // The task-progress reminder wakes the assistant about unfinished task
+    // groups: its classification, cadence and guards are asserted here against
+    // the real queries, with the wake / model / live-queue facts injected (a
+    // real wake would need a provider model).
+    await runTaskProgressReminderChecks();
 
     // The two join notices (`imb_create_chat` / `imb_add_participant`): a task
     // group is only ever created by an agent, so these writes are unreachable
@@ -1234,6 +1254,323 @@ function runWorkStatusChecks(): void {
   );
 
   READ_CASES.push({ channel: "workStatus:rooms", args: [] });
+}
+
+/**
+ * The task-progress reminder (`main/task-progress-reminder.ts`).
+ *
+ * Every classification and cadence rule is asserted here against the real
+ * queries (`listTaskGroups`, `listLatestProgressByGroup`, `listPendingAsks`,
+ * `listLatestInterruptedByGroup`), with the facts a model would be needed for
+ * injected: the wake itself, the model check and the live-queue busy state.
+ * The wake is the only side effect a reminder has, so the checks read the
+ * arguments it was called with — nothing else to fake.
+ *
+ * The pass and the board share one database, so every assertion is limited to
+ * the task groups seeded here (`ourGroups`).
+ */
+async function runTaskProgressReminderChecks(): Promise<void> {
+  const anna = createEmployee({
+    name: "Harness Reminder Anna",
+    role: "Dev",
+  }).id;
+  const ben = createEmployee({ name: "Harness Reminder Ben", role: "QA" }).id;
+  const root = createChat("Harness reminder root", [0, anna, ben]);
+  const group = (title: string): number =>
+    createChat(title, [0, anna, ben], { fromChatId: root.id }).id;
+  const openGroup = group("Harness reminder open");
+  const doneGroup = group("Harness reminder done");
+  const idleGroup = group("Harness reminder idle");
+  const askGroup = group("Harness reminder waiting");
+  const haltedGroup = group("Harness reminder halted");
+  const recentGroup = group("Harness reminder recent");
+  const retryGroup = group("Harness reminder retry");
+  const ourGroups = new Set([
+    openGroup,
+    doneGroup,
+    idleGroup,
+    askGroup,
+    haltedGroup,
+    recentGroup,
+    retryGroup,
+  ]);
+
+  const card = (groupId: number, title: string, steps: MessageStep[]) =>
+    appendMessage(root.id, 0, title, {
+      kind: "progress",
+      groupChatId: groupId,
+      steps,
+    });
+
+  const openCard = card(openGroup, "reminder open card", [
+    {
+      name: "Harness Reminder Anna",
+      task: "build",
+      status: "done",
+      employeeId: anna,
+    },
+    {
+      name: "Harness Reminder Ben",
+      task: "verify",
+      status: "busy",
+      employeeId: ben,
+    },
+  ]);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const nowMs = nowSec * 1000;
+  const oldSec = nowSec - 60 * 60;
+  // Age the open group's card: a card that has been quiet for a while is what
+  // "an unfinished group going stale" looks like in the real database.
+  getDB()
+    .prepare("UPDATE messages SET created_at = ? WHERE id = ?")
+    .run(oldSec, openCard.id);
+
+  card(doneGroup, "reminder done card", [
+    {
+      name: "Harness Reminder Anna",
+      task: "ship",
+      status: "done",
+      employeeId: anna,
+    },
+  ]);
+  card(askGroup, "reminder waiting card", [
+    {
+      name: "Harness Reminder Anna",
+      task: "wait",
+      status: "busy",
+      employeeId: anna,
+    },
+  ]);
+  appendMessage(
+    root.id,
+    0,
+    JSON.stringify({ questions: [{ id: "q1", text: "Reminder?" }] }),
+    { kind: "ask", groupChatId: askGroup },
+  );
+  card(haltedGroup, "reminder halted card", [
+    {
+      name: "Harness Reminder Anna",
+      task: "halted",
+      status: "busy",
+      employeeId: anna,
+    },
+  ]);
+  appendMessage(
+    root.id,
+    null,
+    "Boss interrupted all employee sessions in this task group chat.",
+    { kind: "interrupted", groupChatId: haltedGroup, silent: true },
+  );
+
+  // ── the real query resolves every task group to its root chat ───────────
+  const openRef = listTaskGroups().find((item) => item.id === openGroup);
+  check(
+    "a task group resolves to the root chat it belongs to",
+    openRef?.rootChatId === root.id &&
+      openRef.title === "Harness reminder open",
+    JSON.stringify(openRef ?? null),
+  );
+
+  const wakes: Array<{
+    rootChatId: number;
+    groupChatId: number;
+    text: string;
+  }> = [];
+  const deps = (
+    options: { hasModel?: boolean; busy?: boolean; failWake?: boolean } = {},
+  ): TaskProgressReminderDeps => ({
+    listTaskGroups,
+    latestProgressByGroup: listLatestProgressByGroup,
+    pendingAskGroups: () =>
+      new Set(listPendingAsks().map((ask) => ask.groupChatId)),
+    latestInterruptedByGroup: listLatestInterruptedByGroup,
+    isAssistantBusy: () => options.busy ?? false,
+    hasModel: async () => options.hasModel ?? true,
+    wake: async (rootChatId, groupChatId, text) => {
+      if (options.failWake) throw new Error("harness wake failure");
+      wakes.push({ rootChatId, groupChatId, text });
+    },
+  });
+  const ours = (groupId?: number): typeof wakes =>
+    wakes.filter(
+      (wake) =>
+        ourGroups.has(wake.groupChatId) &&
+        (groupId === undefined || wake.groupChatId === groupId),
+    );
+
+  // ── a launch is quiet for the first window ─────────────────────────────
+  forgetTaskProgressReminders(nowMs);
+  let result = await runTaskProgressReminderPass(
+    deps(),
+    nowMs + TASK_PROGRESS_REMINDER_INTERVAL_MS - 60_000,
+  );
+  check(
+    "nothing is reminded inside the first window after the process starts",
+    ours().length === 0,
+    JSON.stringify(ours().map((wake) => wake.groupChatId)),
+  );
+  check(
+    "a scan with nothing due still reports the groups it looked at",
+    result.scanned >= 7 && result.nudged === 0,
+    JSON.stringify(result),
+  );
+
+  // ── an unfinished, quiet group is reminded once the window passed ────────
+  result = await runTaskProgressReminderPass(
+    deps(),
+    nowMs + TASK_PROGRESS_REMINDER_INTERVAL_MS,
+  );
+  check(
+    "an unfinished group whose card has been quiet for the window is reminded",
+    ours().length === 1 && ours()[0]?.groupChatId === openGroup,
+    JSON.stringify(ours().map((wake) => wake.groupChatId)),
+  );
+  check(
+    "the reminder is sent to the group's root chat, not to the group itself",
+    ours()[0]?.rootChatId === root.id,
+    String(ours()[0]?.rootChatId),
+  );
+  const prompt = ours()[0]?.text ?? "";
+  check(
+    "the reminder prompt names the group, its card and the unfinished steps",
+    prompt.includes(`Task group chat ${openGroup}`) &&
+      prompt.includes(`message ${openCard.id}`) &&
+      prompt.includes("verify") &&
+      prompt.includes("busy") &&
+      prompt.includes(`groupChatId ${openGroup}`),
+    prompt,
+  );
+  check(
+    "the reminder says it is not a boss message and that no change means no reply",
+    prompt.includes("not a message from the boss") &&
+      prompt.includes("do nothing"),
+    prompt,
+  );
+  check(
+    "finished, cardless, waiting-on-boss and halted groups are never reminded",
+    [doneGroup, idleGroup, askGroup, haltedGroup].every(
+      (groupId) => ours(groupId).length === 0,
+    ),
+    JSON.stringify(ours().map((wake) => wake.groupChatId)),
+  );
+  check(
+    "the scan counted the reminder",
+    result.nudged >= 1,
+    JSON.stringify(result),
+  );
+
+  // ── not again inside the window ─────────────────────────────────────────
+  await runTaskProgressReminderPass(
+    deps(),
+    nowMs + TASK_PROGRESS_REMINDER_INTERVAL_MS + 10 * 60_000,
+  );
+  check(
+    "the same group is not reminded twice inside the window",
+    ours(openGroup).length === 1,
+    String(ours(openGroup).length),
+  );
+
+  // ── a busy assistant holds the reminder back instead of queueing it ──────
+  const dueAgain = nowMs + 2 * TASK_PROGRESS_REMINDER_INTERVAL_MS;
+  result = await runTaskProgressReminderPass(deps({ busy: true }), dueAgain);
+  check(
+    "a due reminder is held back while the assistant is busy in that root chat",
+    ours(openGroup).length === 1 && result.skipped >= 1,
+    JSON.stringify(result),
+  );
+  result = await runTaskProgressReminderPass(deps(), dueAgain + 60_000);
+  check(
+    "the held-back reminder fires on the next scan",
+    ours(openGroup).length === 2 && result.nudged >= 1,
+    JSON.stringify(result),
+  );
+
+  // ── a fresh card delays the reminder even for a long-running process ─────
+  forgetTaskProgressReminders(nowMs - 2 * 60 * 60_000);
+  card(recentGroup, "reminder recent card", [
+    {
+      name: "Harness Reminder Anna",
+      task: "fresh",
+      status: "pending",
+      employeeId: anna,
+    },
+  ]);
+  await runTaskProgressReminderPass(
+    deps(),
+    nowMs + TASK_PROGRESS_REMINDER_INTERVAL_MS - 60_000,
+  );
+  check(
+    "a group whose card was just updated is not reminded yet",
+    ours(recentGroup).length === 0,
+    JSON.stringify(ours(recentGroup).map((wake) => wake.groupChatId)),
+  );
+  check(
+    "meanwhile the stale open group was reminded again",
+    ours(openGroup).length === 3,
+    String(ours(openGroup).length),
+  );
+  await runTaskProgressReminderPass(
+    deps(),
+    nowMs + TASK_PROGRESS_REMINDER_INTERVAL_MS,
+  );
+  check(
+    "once the new card has also been quiet for the window the group is reminded",
+    ours(recentGroup).length === 1,
+    String(ours(recentGroup).length),
+  );
+  await runTaskProgressReminderPass(
+    deps(),
+    nowMs + TASK_PROGRESS_REMINDER_INTERVAL_MS + 15 * 60_000,
+  );
+  check(
+    "the reminder cooldown holds even though the card is now older than the window",
+    ours(recentGroup).length === 1,
+    String(ours(recentGroup).length),
+  );
+
+  // ── no model: the whole scan is skipped (a failed wake would be visible) ─
+  const beforeNoModel = ours().length;
+  result = await runTaskProgressReminderPass(
+    deps({ hasModel: false }),
+    nowMs + 4 * TASK_PROGRESS_REMINDER_INTERVAL_MS,
+  );
+  check(
+    "without a usable model no reminder is sent at all",
+    ours().length === beforeNoModel && result.nudged === 0,
+    JSON.stringify(result),
+  );
+
+  // ── a failed wake is not timestamped, so the next scan retries ───────────
+  forgetTaskProgressReminders(nowMs - 2 * 60 * 60_000);
+  card(retryGroup, "reminder retry card", [
+    {
+      name: "Harness Reminder Ben",
+      task: "retry",
+      status: "busy",
+      employeeId: ben,
+    },
+  ]);
+  await runTaskProgressReminderPass(
+    deps({ failWake: true }),
+    nowMs + TASK_PROGRESS_REMINDER_INTERVAL_MS,
+  );
+  check(
+    "a wake that throws leaves the group un-timestamped",
+    ours(retryGroup).length === 0,
+    String(ours(retryGroup).length),
+  );
+  await runTaskProgressReminderPass(
+    deps(),
+    nowMs + TASK_PROGRESS_REMINDER_INTERVAL_MS + 60_000,
+  );
+  check(
+    "the next scan retries the group whose wake failed",
+    ours(retryGroup).length === 1,
+    String(ours(retryGroup).length),
+  );
+
+  // Leave no state behind that a later scenario could mistake for its own.
+  forgetTaskProgressReminders();
 }
 
 /**

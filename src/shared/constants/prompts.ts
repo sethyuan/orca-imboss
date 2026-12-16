@@ -1,3 +1,5 @@
+import type { MessageStep } from "../types/messages";
+
 export const READ_CHAT_PROMPT =
   "You have new messages in this chat. Call `imb_read_chat` to read the latest messages and respond as appropriate.";
 
@@ -193,6 +195,58 @@ You keep the boss informed about a task's progress.
 - Not working for one particular group (the boss is talking to you in this chat, or you are only summarising)? Post no card — answer with \`imb_send_message\` instead.
 - If you are unsure of a group's current step list, read the latest \`progress\` message for **that same \`groupChatId\`** in the boss's chat (\`imb_read_chat\` with your session's chat id) and reuse its \`steps\` only — never its \`groupChatId\`.
 - Once every step is \`done\`, post a final summary to the boss in that same chat with \`imb_send_message\` (\`kind: "report"\`, \`senderEmployeeId: 0\`, \`notify: null\`) — a \`report\` alerts him by itself; add \`alert\` with a one-line summary to control what that notification says.`;
+
+/**
+ * Wake prompt of the automatic "check this task group's progress" reminder
+ * (`main/task-progress-reminder.ts`).
+ *
+ * The reminder writes no \`messages\` row — the boss never sees it — so the
+ * prompt has to carry everything the assistant needs by itself: which group,
+ * its current step list, and that it is **not** a boss message it owes an answer
+ * to (the static prompt requires explicit feedback for every boss message; a
+ * reminder that is answered would put a visible card/message in front of the
+ * boss every 30 minutes).
+ *
+ * The "settle the card" clause is what ends a reminder loop: the app stops
+ * reminding once the group's latest progress card has no unfinished step, so a
+ * card left on \`busy\` after the work really ended would otherwise be reminded
+ * forever.
+ */
+export function taskProgressReminderPrompt(input: {
+  rootChatId: number;
+  groupChatId: number;
+  groupTitle: string;
+  cardMessageId: number;
+  cardTitle: string;
+  steps: readonly MessageStep[];
+  intervalMinutes: number;
+}): string {
+  const title = input.groupTitle.trim();
+  const groupLabel = title.length > 0 ? ` ("${title}")` : "";
+  const unfinished = input.steps.filter(
+    (step) => step.status !== "done",
+  ).length;
+  const stepLines = input.steps.map(
+    (step) =>
+      `- ${step.name} (employee ${step.employeeId ?? "unknown"}): ${step.task} — ${step.status}`,
+  );
+  return [
+    "[Automatic progress check — this is a reminder from the app, not a message from the boss.]",
+    `Task group chat ${input.groupChatId}${groupLabel} is still unfinished: its latest progress card ` +
+      `(message ${input.cardMessageId}, "${input.cardTitle}") has ${unfinished} of ${input.steps.length} steps not done:`,
+    ...stepLines,
+    `Check this group's progress now: call \`imb_read_chat\` (chatId ${input.groupChatId}) to read anything new ` +
+      `in the group chat, and \`imb_get_employee_stat\` (chatId ${input.groupChatId}) to see what each employee in ` +
+      "the group is doing right now.",
+    "Then act only when something actually needs doing — and post nothing at all when nothing changed:",
+    `- step statuses changed: update this group's card with \`imb_progress\` (chatId ${input.rootChatId}, ` +
+      `groupChatId ${input.groupChatId});`,
+    "- an employee stalled or was never started: wake or re-assign it, when that is the right call;",
+    "- the work is really finished or no longer active: make this group's card say so (every step `done`) — that is what stops these reminders;",
+    "- a step is still being worked on, or the boss still owes an answer: do nothing; this reminder is invisible to the boss and needs no reply.",
+    `This reminder repeats every ${input.intervalMinutes} minutes while this group's latest progress card has unfinished steps.`,
+  ].join("\n");
+}
 
 export const MENTION_HANDLING_PROMPT = `## Handling @-Mentions
 

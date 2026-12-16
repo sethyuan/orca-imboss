@@ -47,6 +47,10 @@ import {
   type RemoteOptions,
 } from "./remote/args";
 import { startRemoteShell } from "./remote/shell";
+import {
+  initTaskProgressReminder,
+  stopTaskProgressReminder,
+} from "./task-progress-reminder";
 import { initTheme } from "./theme";
 import { initUpdater } from "./updater";
 import {
@@ -158,6 +162,7 @@ app.on("before-quit", () => {
   cancelRunRecovery();
   cron.stopAll();
   stopChatRetention();
+  stopTaskProgressReminder();
   stopAllMiniAppServers();
   void disposeAll();
   void shutdownIntegrations();
@@ -247,6 +252,10 @@ app.whenReady().then(() => {
   initChatRetention(
     isE2eHidden() ? { firstDelayMs: 500, intervalMs: 500 } : undefined,
   );
+  // Unfinished task groups get the assistant woken to check their progress —
+  // see `task-progress-reminder.ts`. Kept on the real cadence in E2E: an app
+  // instance there lives a few seconds, long before the first delayed scan.
+  initTaskProgressReminder();
 
   // Retry a human turn whose agent run never finished because the app quit,
   // crashed or was killed: one delayed, bounded pass that only wakes the

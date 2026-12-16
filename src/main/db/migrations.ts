@@ -257,6 +257,17 @@ const MIGRATIONS: Array<(db: Database) => void> = [
         ON messages(chat_id, id) WHERE kind = 'answer';
     `);
   },
+  // 11 — `interrupted` notices: the task-progress reminder decides "the boss
+  // halted this group after its latest progress card" by reading the newest
+  // notice per group (`db/task-groups.ts` `listLatestInterruptedByGroup`).
+  // Without the partial index that walk would scan the whole message table;
+  // with it only the (rare) interrupted rows are ever read.
+  (db) => {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_messages_interrupted
+        ON messages(id) WHERE kind = 'interrupted';
+    `);
+  },
 ];
 
 export function migrate(db: Database): void {

@@ -5,9 +5,8 @@ import {
   recordRecoveryAttempt,
   type UnansweredRootChat,
 } from "../db/recovery";
-import * as dbEmployees from "../db/employees";
 import { getReadCursor, setReadCursor } from "../db/read-cursors";
-import { getModelRuntime, resolveModel } from "./model-runtime";
+import { hasUsableModel } from "./model-availability";
 
 /**
  * Startup recovery: retry a human turn whose agent run never finished because
@@ -262,21 +261,6 @@ function rewindAssistantCursor(chatId: number, anchorMessageId: number): void {
       `[run-recovery] failed to rewind the read cursor for chat ${chatId}:`,
       err instanceof Error ? err.message : err,
     );
-  }
-}
-
-/** Whether the assistant has a model to run with (mirrors `session.ts`). */
-async function hasUsableModel(): Promise<boolean> {
-  try {
-    const runtime = await getModelRuntime();
-    const assistant = dbEmployees.getEmployee(ASSISTANT_ID);
-    return resolveModel(runtime, assistant?.modelId) !== undefined;
-  } catch (err) {
-    console.error(
-      "[run-recovery] could not resolve a model:",
-      err instanceof Error ? err.message : err,
-    );
-    return false;
   }
 }
 

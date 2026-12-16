@@ -12,6 +12,10 @@ import { applyStoredHttpProxy } from "../http-proxy";
 import { registerRemoteHandlers } from "../ipc";
 import { initLocale } from "../locale";
 import { stopAllMiniAppServers, syncMiniAppIndex } from "../mini-apps";
+import {
+  initTaskProgressReminder,
+  stopTaskProgressReminder,
+} from "../task-progress-reminder";
 import type { Handler } from "../rpc/types";
 import { APP_VERSION } from "../version";
 import { createMapBinder } from "../rpc/binders";
@@ -157,11 +161,13 @@ export async function runServer(argv: string[]): Promise<void> {
   void pruneEmptyChatSessionDirsOnStartup();
   cron.initCron();
   initChatRetention();
+  initTaskProgressReminder();
   void refreshModelStore(new AbortController().signal);
 
   installShutdown(async () => {
     cron.stopAll();
     stopChatRetention();
+    stopTaskProgressReminder();
     stopAllMiniAppServers();
     await disposeAll();
     await rpc.close();
