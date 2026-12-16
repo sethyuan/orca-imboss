@@ -3312,6 +3312,18 @@ async function runChatSearchChecks(): Promise<void> {
       assistantPrompt.includes("several related task group chats") &&
       assistantPrompt.includes("rootChatId"),
   );
+  check(
+    "both roles are told to narrow with rootChatId first and widen only when it finds nothing",
+    employeePrompt.includes("Start narrow: pass `rootChatId` first") &&
+      employeePrompt.includes("Only widen when that returns no results") &&
+      assistantPrompt.includes("Start narrow: pass `rootChatId` first") &&
+      assistantPrompt.includes("Only widen when that returns no results"),
+  );
+  check(
+    "imb_search_chats tells the model to prefer rootChatId before widening",
+    String(searchTool.description).includes("narrow the search"),
+    searchTool.description,
+  );
 }
 
 function localDate(unixSeconds: number): string {

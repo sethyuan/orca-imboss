@@ -1379,9 +1379,10 @@ function searchChatsTool(): AnyPiTool {
       "have a message inside the range, and a content match must fall inside it. `kind` narrows to `chat` " +
       "(root), `group` (task group) or `direct` (employee direct chat). `rootChatId` returns only the task " +
       "group chats directly spawned by that root conversation (`fromChatId` equals it; one level only — " +
-      "the root itself and any deeper descendants are not returned); it must be a root conversation's id " +
-      "and only combines with `kind` omitted, `all` or `group`. Page with `offset`; the result includes " +
-      "the server's current time as `now`.",
+      "the root itself and any deeper descendants are not returned); pass it first when you know which root " +
+      "the fact belongs to, to narrow the search, and drop it only when that returns no results; it must be a " +
+      "root conversation's id and only combines with `kind` omitted, `all` or `group`. Page with `offset`; " +
+      "the result includes the server's current time as `now`.",
     promptSnippet: "search past conversations",
     parameters: Type.Object({
       employeeId: Type.Optional(
