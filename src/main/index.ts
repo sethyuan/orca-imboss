@@ -17,6 +17,10 @@ import { initChatRetention, stopChatRetention } from "./chat-retention";
 import * as cron from "./cron";
 import { getAgentRoot } from "./data-dir";
 import { initDatabase } from "./db";
+import {
+  initDatabaseMaintenance,
+  stopDatabaseMaintenance,
+} from "./db-maintenance";
 import { purgeDisabledEmployees } from "./db/employees";
 import { unlinkSessionFile } from "./db/sessions";
 import { installDesktopBroadcaster } from "./desktop/broadcast";
@@ -163,6 +167,7 @@ app.on("before-quit", () => {
   cron.stopAll();
   stopChatRetention();
   stopTaskProgressReminder();
+  stopDatabaseMaintenance();
   stopAllMiniAppServers();
   void disposeAll();
   void shutdownIntegrations();
@@ -252,6 +257,10 @@ app.whenReady().then(() => {
   initChatRetention(
     isE2eHidden() ? { firstDelayMs: 500, intervalMs: 500 } : undefined,
   );
+  // Compacts the database once the retention sweep has left free pages behind —
+  // see `db-maintenance.ts`. Kept on the real cadence in E2E: an app instance
+  // there lives a few seconds, long before the first delayed pass.
+  initDatabaseMaintenance();
   // Unfinished task groups get the assistant woken to check their progress —
   // see `task-progress-reminder.ts`. Kept on the real cadence in E2E: an app
   // instance there lives a few seconds, long before the first delayed scan.

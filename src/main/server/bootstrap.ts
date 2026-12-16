@@ -8,6 +8,10 @@ import * as cron from "../cron";
 import { ensureDataDir } from "../data-dir";
 import { sweepTransferTempRoot } from "../file-browser";
 import { initDatabase } from "../db";
+import {
+  initDatabaseMaintenance,
+  stopDatabaseMaintenance,
+} from "../db-maintenance";
 import { applyStoredHttpProxy } from "../http-proxy";
 import { registerRemoteHandlers } from "../ipc";
 import { initLocale } from "../locale";
@@ -161,6 +165,7 @@ export async function runServer(argv: string[]): Promise<void> {
   void pruneEmptyChatSessionDirsOnStartup();
   cron.initCron();
   initChatRetention();
+  initDatabaseMaintenance();
   initTaskProgressReminder();
   void refreshModelStore(new AbortController().signal);
 
@@ -168,6 +173,7 @@ export async function runServer(argv: string[]): Promise<void> {
     cron.stopAll();
     stopChatRetention();
     stopTaskProgressReminder();
+    stopDatabaseMaintenance();
     stopAllMiniAppServers();
     await disposeAll();
     await rpc.close();

@@ -29,6 +29,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -99,6 +100,14 @@ import {
   runTaskProgressReminderPass,
   type TaskProgressReminderDeps,
 } from "../../src/main/task-progress-reminder";
+import { getDbPath } from "../../src/main/data-dir";
+import {
+  databaseMaintenanceDeps,
+  forgetDatabaseMaintenanceState,
+  runDatabaseMaintenance,
+  shouldCompact,
+  type DatabaseStats,
+} from "../../src/main/db-maintenance";
 import { forgetWorkedChats } from "../../src/main/work-status-linger";
 import type { RunningSessionRef } from "../../src/main/work-status-runs";
 import {
@@ -240,6 +249,11 @@ async function main(): Promise<void> {
     // the real queries, with the wake / model / live-queue facts injected (a
     // real wake would need a provider model).
     await runTaskProgressReminderChecks();
+
+    // Database maintenance: thresholds are pure, the compaction itself runs
+    // against the real database (bloated with filler rows that are deleted
+    // again, so no suite sees them).
+    runDatabaseMaintenanceChecks();
 
     // The two join notices (`imb_create_chat` / `imb_add_participant`): a task
     // group is only ever created by an agent, so these writes are unreachable
@@ -1609,6 +1623,179 @@ async function runTaskProgressReminderChecks(): Promise<void> {
 
   // Leave no state behind that a later scenario could mistake for its own.
   forgetTaskProgressReminders();
+}
+
+/**
+ * Database maintenance (`db-maintenance.ts`).
+ *
+ * The thresholds and guards are pure/gated facts, asserted with synthetic stats
+ * and injected busy / disk / failure deps. The compaction itself runs against the
+ * real database: filler rows carry ~10 MB in `steps` (not indexed by FTS) and are
+ * deleted again, which leaves the free pages a real deleted history leaves — and
+ * nothing any later suite would see.
+ */
+function runDatabaseMaintenanceChecks(): void {
+  const db = getDB();
+  const healthy: DatabaseStats = {
+    pageCount: 5000,
+    freelistCount: 0,
+    pageSize: 4096,
+    ftsBytes: 2_000_000,
+    contentBytes: 800_000,
+  };
+
+  check(
+    "maintenance: a healthy database is not compacted",
+    !shouldCompact(healthy),
+    JSON.stringify(healthy),
+  );
+  check(
+    "maintenance: freelist ≥ 8 MB and ≥ 20% of pages triggers compaction",
+    shouldCompact({ ...healthy, freelistCount: 2048 }),
+  );
+  check(
+    "maintenance: 8 MB of free pages on a huge database is not bloat enough",
+    !shouldCompact({ ...healthy, pageCount: 20_000, freelistCount: 2048 }),
+  );
+  check(
+    "maintenance: < 8 MB of free pages is not bloat enough even at 40%",
+    !shouldCompact({ ...healthy, pageCount: 500, freelistCount: 200 }),
+  );
+  check(
+    "maintenance: an FTS index ≥ 8 MB and ≥ 8× the text triggers compaction",
+    shouldCompact({ ...healthy, ftsBytes: 8_400_000, contentBytes: 900_000 }),
+  );
+  check(
+    "maintenance: an FTS index ≥ 8 MB but < 8× the text is legitimate size",
+    !shouldCompact({
+      ...healthy,
+      ftsBytes: 8_400_000,
+      contentBytes: 1_500_000,
+    }),
+  );
+  check(
+    "maintenance: a small FTS index is left alone however large the ratio",
+    !shouldCompact({ ...healthy, ftsBytes: 4_000_000, contentBytes: 100_000 }),
+  );
+
+  const chat = createChat("Harness db maintenance", [0]);
+  const filler = "x".repeat(50_000);
+  const insertFiller = db.prepare(
+    "INSERT INTO messages (chat_id, sender_employee_id, kind, content, steps) VALUES (?, 0, 'text', ?, ?)",
+  );
+  const addFillers = db.transaction((count: number) => {
+    for (let i = 0; i < count; i += 1) {
+      insertFiller.run(chat.id, `maintenance filler ${i}`, filler);
+    }
+  });
+  addFillers(200);
+  db.prepare(
+    "DELETE FROM messages WHERE chat_id = ? AND content LIKE 'maintenance filler %'",
+  ).run(chat.id);
+  appendMessage(chat.id, 0, "Harness maintenance keeps search working");
+
+  const pages = (): number =>
+    db.pragma("page_count", { simple: true }) as number;
+  const freePages = (): number =>
+    db.pragma("freelist_count", { simple: true }) as number;
+
+  const fast = { isBusy: () => false, freeDiskBytes: () => 1e15 };
+  forgetDatabaseMaintenanceState();
+
+  const busy = runDatabaseMaintenance(
+    databaseMaintenanceDeps({ ...fast, isBusy: () => true }),
+  );
+  check(
+    "maintenance: skipped while a session is streaming",
+    busy.action === "skipped" && busy.reason === "busy",
+    JSON.stringify(busy),
+  );
+
+  const lowDisk = runDatabaseMaintenance(
+    databaseMaintenanceDeps({ ...fast, freeDiskBytes: () => 1024 }),
+  );
+  check(
+    "maintenance: skipped when the volume is nearly full",
+    lowDisk.action === "skipped" && lowDisk.reason === "low-disk",
+    JSON.stringify(lowDisk),
+  );
+
+  const failed = runDatabaseMaintenance(
+    databaseMaintenanceDeps({
+      ...fast,
+      optimizeFts: () => {},
+      vacuum: () => {
+        throw new Error("harness vacuum failure");
+      },
+    }),
+  );
+  check(
+    "maintenance: a failing step is logged, not thrown",
+    failed.action === "failed",
+    JSON.stringify(failed),
+  );
+
+  const beforePages = pages();
+  const beforeFree = freePages();
+  const pass = runDatabaseMaintenance(databaseMaintenanceDeps(fast));
+  check(
+    "maintenance: a bloated database is compacted",
+    pass.action === "compacted" &&
+      beforeFree * 4096 >= 8 * 1024 * 1024 &&
+      freePages() === 0 &&
+      pages() < beforePages &&
+      (pass.afterBytes ?? Infinity) < (pass.beforeBytes ?? 0),
+    `${JSON.stringify(pass)} pages ${beforePages} -> ${pages()}, free ${beforeFree} -> ${freePages()}`,
+  );
+  check(
+    "maintenance: the database file itself shrank",
+    statSync(getDbPath()).size === pass.afterBytes,
+    `${statSync(getDbPath()).size} vs ${pass.afterBytes}`,
+  );
+  check(
+    "maintenance: integrity_check is ok after compaction",
+    (db.pragma("integrity_check", { simple: true }) as string) === "ok",
+  );
+  let ftsIntegrity = "";
+  try {
+    db.exec("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')");
+    ftsIntegrity = "ok";
+  } catch (err) {
+    ftsIntegrity = err instanceof Error ? err.message : String(err);
+  }
+  check(
+    "maintenance: the FTS index still matches its content",
+    ftsIntegrity === "ok",
+    ftsIntegrity,
+  );
+  const hit = db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM messages_fts WHERE messages_fts MATCH ?",
+    )
+    .get('"keeps search working"') as { n: number };
+  check(
+    "maintenance: search still finds a message after compaction",
+    hit.n === 1,
+    String(hit.n),
+  );
+
+  const cooldown = runDatabaseMaintenance(databaseMaintenanceDeps(fast));
+  check(
+    "maintenance: a second pass right after is held back by the cooldown",
+    cooldown.action === "skipped" && cooldown.reason === "cooldown",
+    JSON.stringify(cooldown),
+  );
+
+  forgetDatabaseMaintenanceState();
+  const settled = runDatabaseMaintenance(databaseMaintenanceDeps(fast));
+  check(
+    "maintenance: a compacted database is left alone",
+    settled.action === "skipped" && settled.reason === "healthy",
+    JSON.stringify(settled),
+  );
+
+  // Leave no state behind that a later scenario could mistake for its own.
+  forgetDatabaseMaintenanceState();
 }
 
 /**
