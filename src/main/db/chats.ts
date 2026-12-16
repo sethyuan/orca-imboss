@@ -410,6 +410,36 @@ export function listChatTreeIds(rootId: number): number[] {
 }
 
 /**
+ * Root chats whose whole tree (the chat plus every chat spawned from it) has
+ * had no activity since `cutoffSeconds`, i.e. the candidates for the automatic
+ * old-chat cleanup. Pinned root chats are never returned.
+ *
+ * "Activity" is the newest `last_message_at` in the tree (falling back to
+ * `created_at` — a chat that never got a message ages from its creation), so a
+ * task group still talking keeps its root chat alive. `UNION` (not
+ * `UNION ALL`) in the CTE so a malformed self/circular `from_chat_id` chain
+ * still terminates.
+ */
+export function listInactiveRootChatIds(cutoffSeconds: number): number[] {
+  const rows = getDB()
+    .prepare(
+      `WITH RECURSIVE tree(root_id, id) AS (
+         SELECT id, id FROM chats WHERE from_chat_id IS NULL
+         UNION
+         SELECT t.root_id, c.id FROM chats c JOIN tree t ON c.from_chat_id = t.id
+       )
+       SELECT t.root_id AS id
+       FROM tree t
+       JOIN chats c ON c.id = t.id
+       GROUP BY t.root_id
+       HAVING MAX(COALESCE(NULLIF(c.last_message_at, 0), c.created_at)) < ?
+          AND MAX(CASE WHEN c.id = t.root_id AND c.pinned = 1 THEN 1 ELSE 0 END) = 0`,
+    )
+    .all(cutoffSeconds) as Array<{ id: number }>;
+  return rows.map((row) => row.id);
+}
+
+/**
  * Delete several chats atomically. Messages and session rows cascade via
  * foreign keys; callers are responsible for tearing down warm agent sessions
  * and cleaning up the corresponding disk session files.

@@ -3,6 +3,7 @@ import { pruneEmptyChatSessionDirsOnStartup } from "../agent/session-files";
 import { disposeAll } from "../agent/session-queue";
 import { refreshModelStore } from "../agent/model-runtime";
 import { applyPendingRestore } from "../backup";
+import { initChatRetention, stopChatRetention } from "../chat-retention";
 import * as cron from "../cron";
 import { ensureDataDir } from "../data-dir";
 import { sweepTransferTempRoot } from "../file-browser";
@@ -155,10 +156,12 @@ export async function runServer(argv: string[]): Promise<void> {
   // left by previous runs. Off the startup path (never awaited).
   void pruneEmptyChatSessionDirsOnStartup();
   cron.initCron();
+  initChatRetention();
   void refreshModelStore(new AbortController().signal);
 
   installShutdown(async () => {
     cron.stopAll();
+    stopChatRetention();
     stopAllMiniAppServers();
     await disposeAll();
     await rpc.close();

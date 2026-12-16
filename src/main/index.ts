@@ -13,6 +13,7 @@ import {
 } from "./agent/session-queue";
 import { deleteAvatarFiles } from "./avatars";
 import { applyPendingRestore } from "./backup";
+import { initChatRetention, stopChatRetention } from "./chat-retention";
 import * as cron from "./cron";
 import { getAgentRoot } from "./data-dir";
 import { initDatabase } from "./db";
@@ -156,6 +157,7 @@ app.on("before-quit", () => {
   if (isRemote) return;
   cancelRunRecovery();
   cron.stopAll();
+  stopChatRetention();
   stopAllMiniAppServers();
   void disposeAll();
   void shutdownIntegrations();
@@ -240,6 +242,11 @@ app.whenReady().then(() => {
   void syncMiniAppIndex();
 
   cron.initCron();
+  // The E2E suite seeds old conversations after launch, so hidden mode sweeps
+  // at a short cadence instead of standing by for the real minute/hour.
+  initChatRetention(
+    isE2eHidden() ? { firstDelayMs: 500, intervalMs: 500 } : undefined,
+  );
 
   // Retry a human turn whose agent run never finished because the app quit,
   // crashed or was killed: one delayed, bounded pass that only wakes the

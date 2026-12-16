@@ -1,3 +1,7 @@
+import {
+  CHAT_RETENTION_OPTIONS,
+  chatRetentionDays,
+} from "@shared/constants/chat-retention";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "@shared/constants/locales";
 import { SettingKeys } from "@shared/constants/settings";
 import { t } from "@shared/l10n";
@@ -9,19 +13,21 @@ import type {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApp } from "../../../../app-store";
 import { setLocale } from "../../../../locale";
+import { modelSelectOptions } from "../../../../model-options";
 import { chooseRemoteDirectory, isRemoteMode } from "../../../../remote-files";
+import {
+  thinkingLevelsFor,
+  thinkingSelectOptions,
+} from "../../../../thinking-options";
+import { Button } from "../../../button";
 import { DetailBody } from "../../../detail-pane/detail-body";
 import { DetailHead } from "../../../detail-pane/detail-head";
 import { Field } from "../../../field";
 import { IconPlus, IconTrash } from "../../../icons";
 import { Input } from "../../../input";
+import { Modal } from "../../../modal";
 import { Select } from "../../../select";
 import { ShortcutInput, shortcutRejectMessage } from "../../../shortcut-input";
-import { modelSelectOptions } from "../../../../model-options";
-import {
-  thinkingLevelsFor,
-  thinkingSelectOptions,
-} from "../../../../thinking-options";
 import "./index.css";
 
 interface EnvVar {
@@ -39,6 +45,9 @@ export function SettingsGeneral(): React.JSX.Element {
   // because it is one global choice, not a per-provider setting.
   const [imageModel, setImageModel] = useState("");
   const [defaultThinking, setDefaultThinking] = useState("");
+  const [oldChatRetention, setOldChatRetention] = useState("");
+  // Retention window awaiting the irreversible-deletion confirmation, or `null`.
+  const [pendingRetention, setPendingRetention] = useState<string | null>(null);
   const [envVars, setEnvVars] = useState<EnvVar[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [workdir, setWorkdir] = useState<WorkDirState | null>(null);
@@ -67,6 +76,7 @@ export function SettingsGeneral(): React.JSX.Element {
         defaultModelStored,
         imageModelStored,
         defaultThinkingStored,
+        oldChatRetentionStored,
         envStored,
         models,
         workDir,
@@ -75,6 +85,7 @@ export function SettingsGeneral(): React.JSX.Element {
         imb.settings.get(SettingKeys.DefaultModel),
         imb.settings.get(SettingKeys.ImageModel),
         imb.settings.get(SettingKeys.DefaultThinkingLevel),
+        imb.settings.get(SettingKeys.OldChatRetention),
         imb.settings.get(SettingKeys.UserEnv),
         imb.models.list(),
         imb.workdir.get(),
@@ -84,6 +95,11 @@ export function SettingsGeneral(): React.JSX.Element {
       setDefaultModel(defaultModelStored ?? "");
       setImageModel(imageModelStored ?? "");
       setDefaultThinking(defaultThinkingStored ?? "");
+      setOldChatRetention(
+        chatRetentionDays(oldChatRetentionStored) === null
+          ? ""
+          : (oldChatRetentionStored ?? ""),
+      );
       setEnvVars(parseEnv(envStored));
       setModels(models);
       setWorkdir(workDir);
@@ -108,6 +124,21 @@ export function SettingsGeneral(): React.JSX.Element {
   function changeDefaultThinking(value: string): void {
     setDefaultThinking(value);
     void imb.settings.set(SettingKeys.DefaultThinkingLevel, value);
+  }
+
+  function persistRetention(value: string): void {
+    setOldChatRetention(value);
+    void imb.settings.set(SettingKeys.OldChatRetention, value);
+  }
+
+  function changeRetention(value: string): void {
+    // Turning automatic deletion on is irreversible, so it asks first; switching
+    // between two windows (or off) takes effect immediately.
+    if (value !== "" && chatRetentionDays(oldChatRetention) === null) {
+      setPendingRetention(value);
+      return;
+    }
+    persistRetention(value);
   }
 
   async function chooseWorkdir(): Promise<void> {
@@ -212,25 +243,6 @@ export function SettingsGeneral(): React.JSX.Element {
         </Field>
 
         <Field
-          label={t("Image generation model")}
-          hint={t(
-            "The model an agent uses to generate an image in a chat. Leave it unset to turn image generation off.",
-          )}
-        >
-          <Select
-            value={imageModel}
-            options={modelSelectOptions(models, {
-              value: "",
-              label: t("None"),
-            })}
-            onChange={changeImageModel}
-            searchable
-            searchPlaceholder={t("Search models")}
-            emptyMessage={t("No models found")}
-          />
-        </Field>
-
-        <Field
           label={t("Default thinking level")}
           hint={
             defaultModel
@@ -252,6 +264,25 @@ export function SettingsGeneral(): React.JSX.Element {
               ),
             ]}
             onChange={changeDefaultThinking}
+          />
+        </Field>
+
+        <Field
+          label={t("Image generation model")}
+          hint={t(
+            "The model an agent uses to generate an image in a chat. Leave it unset to turn image generation off.",
+          )}
+        >
+          <Select
+            value={imageModel}
+            options={modelSelectOptions(models, {
+              value: "",
+              label: t("None"),
+            })}
+            onChange={changeImageModel}
+            searchable
+            searchPlaceholder={t("Search models")}
+            emptyMessage={t("No models found")}
           />
         </Field>
 
@@ -299,6 +330,27 @@ export function SettingsGeneral(): React.JSX.Element {
                 : null)
             }
             onCommit={commitWindowShortcut}
+          />
+        </Field>
+
+        <Field
+          label={t("Delete old conversations")}
+          htmlFor="imb-old-chat-retention"
+          hint={t(
+            "Once on, a conversation whose last message is older than the chosen window is deleted permanently, together with the chats it created, its messages, attachments, session files and spend history. Pinned conversations are never deleted.",
+          )}
+        >
+          <Select
+            id="imb-old-chat-retention"
+            value={oldChatRetention}
+            options={[
+              { value: "", label: t("Off") },
+              ...CHAT_RETENTION_OPTIONS.map((option) => ({
+                value: option.value,
+                label: t(option.labelKey),
+              })),
+            ]}
+            onChange={changeRetention}
           />
         </Field>
 
@@ -366,6 +418,44 @@ export function SettingsGeneral(): React.JSX.Element {
           </div>
         </div>
       </DetailBody>
+      <Modal
+        open={pendingRetention !== null}
+        onClose={() => setPendingRetention(null)}
+        title={t("Delete old conversations")}
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => setPendingRetention(null)}
+            >
+              {t("Cancel")}
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (pendingRetention !== null)
+                  persistRetention(pendingRetention);
+                setPendingRetention(null);
+              }}
+            >
+              {t("Enable")}
+            </Button>
+          </>
+        }
+      >
+        <p>
+          {t(
+            "Conversations whose last message is older than ${window} will be permanently deleted, together with the chats they created, their messages, attachments, session files and spend history. This cannot be undone.",
+            {
+              window: t(
+                CHAT_RETENTION_OPTIONS.find(
+                  (option) => option.value === pendingRetention,
+                )?.labelKey ?? "",
+              ),
+            },
+          )}
+        </p>
+      </Modal>
     </>
   );
 }

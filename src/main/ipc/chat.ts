@@ -1,18 +1,14 @@
 import { ASSISTANT_ID } from "@shared/constants/employees";
 import { MAX_TAGS_PER_CHAT, normalizeTag } from "@shared/constants/tags";
 import type { ChatParticipantUpdate } from "@shared/types";
-import { deliver, disposeForChat } from "../agent/session-queue";
+import { deliver } from "../agent/session-queue";
 import { expandLeadingPromptCommand } from "../agent/prompts";
-import { removeChatSessionDir } from "../agent/session-files";
-import { deletePastedFilesForChat } from "../attachments";
-import { integrationManager } from "../integrations";
 import { maybeGenerateChatTitle } from "../agent/title-gen";
-import * as cron from "../cron";
+import { deleteChatTree } from "../chat-delete";
 import * as dbChats from "../db/chats";
 import * as dbEmployees from "../db/employees";
 import * as dbMessages from "../db/messages";
 import * as dbTags from "../db/tags";
-import { listByChat, unlinkSessionFile } from "../db/sessions";
 import { sendToRenderer } from "../notifications";
 import { notifyWorkStatusChanged } from "../work-status-events";
 import {
@@ -181,36 +177,9 @@ export function registerChatHandlers(bind: Binder): void {
   bind("chats:delete", async (_ctx, id: unknown) => {
     const safeId = assertInteger(id, "chat id");
     // Chats spawned from this one (`from_chat_id`) go with it, and those may
-    // spawn further chats, so delete the whole descendant tree.
-    const chatIds = dbChats.listChatTreeIds(safeId);
-    if (chatIds.length === 0) return false;
-    // Stop the live timers first: the FK cascade removes the `cron_jobs` rows
-    // when the chats are deleted, but the in-process Cron handles would
-    // otherwise keep firing into a now-deleted chat.
-    cron.stopJobsForChats(chatIds);
-    // Capture disk session file paths BEFORE the FK cascade wipes the rows.
-    const records = chatIds.flatMap((chatId) => listByChat(chatId));
-    // Tear down any warm agent sessions for these chats before files go away.
-    await Promise.all(chatIds.map((chatId) => disposeForChat(chatId)));
-    const removed = dbChats.deleteChats(chatIds) > 0;
-    if (removed) {
-      await Promise.all(records.map((r) => unlinkSessionFile(r.session)));
-      // The session files are gone, so a now-empty per-chat folder must not be
-      // left behind (it would otherwise only disappear on the next launch).
-      await Promise.all(chatIds.map(removeChatSessionDir));
-      // Drop platform media downloaded for these bridged chats and files
-      // pasted into their composers.
-      await Promise.all(
-        chatIds.flatMap((chatId) => [
-          integrationManager.deleteChatMedia(chatId),
-          deletePastedFilesForChat(chatId),
-        ]),
-      );
-      // Keep every window in sync: chat caches + opened group-chat entries.
-      sendToRenderer("chats:deleted", { chatIds });
-      notifyWorkStatusChanged("chat");
-    }
-    return removed;
+    // spawn further chats, so the whole descendant tree is deleted (see
+    // `deleteChatTree`, shared with the scheduled old-chat cleanup).
+    return (await deleteChatTree(safeId)).length > 0;
   });
 
   /**

@@ -12,6 +12,12 @@ export const SettingKeys = {
   WorkDir: "agent.workdir",
   /** Shortlisted projects (folder + tags) applied from the attach menu. */
   CommonProjects: "app.commonProjects",
+  /**
+   * Automatic deletion of old conversations: one of the
+   * `CHAT_RETENTION_OPTIONS` values, empty/absent = off. See
+   * `src/shared/constants/chat-retention.ts` and `src/main/chat-retention.ts`.
+   */
+  OldChatRetention: "app.oldChatRetention",
   /** Outbound HTTP(S) proxy URL for model/provider traffic (empty = direct). */
   HttpProxy: "network.httpProxy",
   ThemeMode: "ui.theme.mode",
