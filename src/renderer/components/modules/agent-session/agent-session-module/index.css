@@ -631,6 +631,34 @@ button.imb-session-tool-head:hover {
 
 /* Load/run error: in flow above the composer. The shared `.imb-chat-error` is a
    fixed toast, which would sit on top of the composer in this view. */
+/* Header tag on a cron job's own run session (the read-only view a work-status
+   room opens for a member whose work is a cron run): a muted pill naming what
+   the transcript is, so it never reads as the chat's conversation. */
+.imb-session-cron-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--imb-space-2);
+  border: 1px solid var(--imb-border);
+  border-radius: var(--imb-radius-pill);
+  color: var(--imb-muted);
+  font-size: var(--imb-text-sm);
+  white-space: nowrap;
+}
+
+/* Stands in for the composer on a read-only run transcript: same footer slot
+   and border treatment as the error strip, muted instead of danger-tinted. */
+.imb-session-readonly {
+  flex: none;
+  margin: 0;
+  padding: var(--imb-space-2) var(--imb-space-5);
+  border-top: 1px solid var(--imb-border);
+  color: var(--imb-muted);
+  font-size: var(--imb-text-sm);
+  line-height: var(--imb-leading-body);
+}
+
 .imb-session-error {
   flex: none;
   margin: 0;

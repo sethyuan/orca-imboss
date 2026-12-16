@@ -531,6 +531,8 @@
   "Scan the QR code shown here to authorize this bot account.": "扫描此处显示的二维码以授权该机器人账号。",
   "Scan with WeChat": "请用微信扫码",
   "Schedule": "计划",
+  "Scheduled task run session — read-only. The task's output is posted to its chat.": "定时任务运行会话 · 只读。任务输出会发到对应会话。",
+  "Scheduled task": "定时任务",
   "Scheduled tasks": "定时任务",
   "Search chats": "搜索对话",
   "Search custom prompt name or description": "搜索自定义提示词名称或描述",

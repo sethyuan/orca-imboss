@@ -13,6 +13,15 @@ export interface WorkRoomMember {
   /** The employee is streaming an agent run in this room right now. */
   running: boolean;
   /**
+   * Cron job whose own run session this member's work in the room belongs to:
+   * the run in flight now, or — once it ended and the room lingers — the last
+   * run they did here. `null` when that work was an ordinary conversation run,
+   * which is also the answer for a member who never ran here. Clicking the
+   * member opens the session of that work: the job's run session when this is
+   * set, the `(employee, chat)` conversation session otherwise.
+   */
+  cronJobId: string | null;
+  /**
    * *This employee is the room's orchestrator.* Seated at the assistant desk
    * instead of the meeting table. Always employee 0 (the assistant).
    */

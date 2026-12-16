@@ -187,8 +187,14 @@ export function WorkStatusModule(): React.JSX.Element {
       openRoom: (chatId) => {
         void appStore.openChatById(chatId);
       },
-      openSession: (chatId, employeeId) => {
-        void appStore.openAgentSession(employeeId, chatId);
+      openSession: (chatId, employeeId, cronJobId) => {
+        // A member whose work in the room is a cron run opens that job's own
+        // run session (read-only); everyone else their conversation session.
+        void appStore.openAgentSession(
+          employeeId,
+          chatId,
+          cronJobId === null ? undefined : { cronJobId },
+        );
       },
       // The GPU context died (a driver reset, a sleeping laptop): keep the data
       // view by switching to the 2D board for the rest of the session.

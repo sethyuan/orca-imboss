@@ -71,8 +71,11 @@ function coalesceKeyFor(channel: string, payload: unknown): string | null {
     return null;
   }
   if (typeof event.delta !== "string") return null;
-  // Same session, same content block, same kind of delta.
-  return `${envelope.employeeId}:${envelope.chatId}:${event.contentIndex ?? "?"}:${event.subType}`;
+  // Same session, same content block, same kind of delta. A cron job's run
+  // session can stream beside the conversation session of the same
+  // `(employee, chat)`, so its scope is part of the key — two runs' deltas must
+  // never merge into one another.
+  return `${envelope.employeeId}:${envelope.chatId}:${envelope.cronJobId ?? ""}:${event.contentIndex ?? "?"}:${event.subType}`;
 }
 
 /** Append `delta` of `next` onto the queued `previous` delta event. */

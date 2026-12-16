@@ -141,6 +141,13 @@ export interface SessionViewOptions {
    * of the two hosts.
    */
   draftSurface: "session" | "chat";
+  /**
+   * Cron job whose own run session this view shows (`cron-session.ts`); absent
+   * for the `(employee, chat)` conversation session. Every main-process call of
+   * this hook carries it (entries, bind, state, event routing), so a cron
+   * transcript is read live like the conversation's, read-only.
+   */
+  cronJobId?: string;
 }
 
 const NO_JUMPS: JumpAvailability = { prev: false, next: false };
@@ -171,7 +178,7 @@ export function useSessionView(
   chatId: number,
   options: SessionViewOptions,
 ) {
-  const { draftSurface } = options;
+  const { draftSurface, cronJobId } = options;
   // `resyncEpoch` re-reads/re-binds the session after an unresumable remote
   // event-stream gap; the hosts read the employee/chat title themselves.
   const { resyncEpoch, pendingMessageReveal } = useApp();
@@ -211,7 +218,7 @@ export function useSessionView(
   // Any live mutation bumps the version so the ref-based live state re-renders.
   const [version, bump] = useReducer((n: number) => n + 1, 0);
 
-  const sessionKeyStr = `${employeeId}/${chatId}`;
+  const sessionKeyStr = sessionKey(employeeId, chatId, cronJobId);
   const threadRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   /** Cached jump anchors; re-measured when `scrollHeight` moves. */
@@ -244,7 +251,7 @@ export function useSessionView(
     // in flight, keep it instead of clearing it (would drop streamed tokens).
     const liveAtRequest = liveRef.current;
     try {
-      const next = await imb.sessions.entries(employeeId, chatId);
+      const next = await imb.sessions.entries(employeeId, chatId, cronJobId);
       if (disposedRef.current) return;
       setEntries(next);
       // A send that has now appeared in the transcript no longer needs its
@@ -264,7 +271,7 @@ export function useSessionView(
       if (disposedRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [employeeId, chatId]);
+  }, [employeeId, chatId, cronJobId]);
 
   // Initial history load. `loading` only guards the first paint so background
   // refreshes never blank the thread.
@@ -471,8 +478,13 @@ export function useSessionView(
 
   const handleEvent = useCallback(
     (payload: AgentStreamPayload): void => {
-      if (payload.employeeId !== employeeId || payload.chatId !== chatId)
+      if (
+        payload.employeeId !== employeeId ||
+        payload.chatId !== chatId ||
+        (payload.cronJobId ?? undefined) !== cronJobId
+      ) {
         return;
+      }
       const event = payload.event;
       switch (event.type) {
         case "live_seed":
@@ -555,6 +567,7 @@ export function useSessionView(
     [
       employeeId,
       chatId,
+      cronJobId,
       applyLiveSeed,
       applySteerState,
       applyMessageUpdate,
@@ -574,14 +587,14 @@ export function useSessionView(
   // Bind the session so its events reach this window. Only the mounted view
   // binds; the seed sent on bind fills in whatever streamed while it was away.
   useEffect(() => {
-    void imb.agentSession.bind(employeeId, chatId);
+    void imb.agentSession.bind(employeeId, chatId, cronJobId);
     return () => {
-      void imb.agentSession.unbind(employeeId, chatId);
+      void imb.agentSession.unbind(employeeId, chatId, cronJobId);
     };
     // `resyncEpoch` re-binds after an unresumable event-stream gap: the server
     // answers a bind with a `live_seed` of the in-flight message, which is how
     // this view recovers the deltas it missed.
-  }, [employeeId, chatId, resyncEpoch]);
+  }, [employeeId, chatId, cronJobId, resyncEpoch]);
 
   // Seed the run state: a session opened *while* it is streaming never emitted
   // an `agent_start` for this window, so without this snapshot the composer
@@ -596,7 +609,7 @@ export function useSessionView(
   useEffect(() => {
     let cancelled = false;
     void imb.agentSession
-      .state(employeeId, chatId)
+      .state(employeeId, chatId, cronJobId)
       .then((state) => {
         if (cancelled) return;
         setStreaming(state.streaming);
@@ -627,7 +640,7 @@ export function useSessionView(
     return () => {
       cancelled = true;
     };
-  }, [employeeId, chatId]);
+  }, [employeeId, chatId, cronJobId]);
 
   /**
    * Record a send that the transcript cannot show yet (nothing is written to
@@ -743,7 +756,7 @@ export function useSessionView(
       const draft =
         draftSurface === "chat"
           ? appStore.chatDrafts[chatId]
-          : appStore.sessionDrafts[sessionKey(employeeId, chatId)];
+          : appStore.sessionDrafts[sessionKey(employeeId, chatId, cronJobId)];
       const nextText = (draft?.text ?? "").length === 0 ? text : "";
       const nextAttachments =
         draftSurface === "chat" && (draft?.attachments.length ?? 0) === 0
@@ -757,7 +770,7 @@ export function useSessionView(
         token: refillSeqRef.current,
       });
     },
-    [chatId, draftSurface, employeeId],
+    [chatId, cronJobId, draftSurface, employeeId],
   );
 
   /**

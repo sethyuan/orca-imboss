@@ -295,7 +295,8 @@ export function deleteEmployee(id: number): EmployeeDeleteResult {
 /**
  * Hard-delete every employee that is `disabled = 1` AND no longer a participant
  * of any chat. Returns the purged employees plus their recorded session file
- * paths so the caller can unlink session files and avatar files (the `sessions`
+ * paths and cron job ids so the caller can unlink session files, remove the
+ * cron jobs' own run sessions and delete avatar files (the `sessions` / `cron_jobs`
  * rows themselves are removed by the FK cascade). Best-effort at startup.
  */
 export function purgeDisabledEmployees(): PurgedEmployee[] {
@@ -312,11 +313,16 @@ export function purgeDisabledEmployees(): PurgedEmployee[] {
         .prepare("SELECT session FROM sessions WHERE employee_id = ?")
         .all(id) as Array<{ session: string }>
     ).map((row) => row.session);
+    const cronJobIds = (
+      db
+        .prepare("SELECT id FROM cron_jobs WHERE employee_id = ?")
+        .all(id) as Array<{ id: string }>
+    ).map((row) => row.id);
     db.transaction(() => {
       stripFromAllChats(db, id);
       db.prepare("DELETE FROM employees WHERE id = ?").run(id);
     })();
-    purged.push({ employeeId: id, sessionPaths });
+    purged.push({ employeeId: id, sessionPaths, cronJobIds });
   }
   return purged;
 }

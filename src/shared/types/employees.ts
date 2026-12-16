@@ -64,6 +64,8 @@ export interface EmployeeUpsertInput extends EmployeeInput {
 export interface PurgedEmployee {
   employeeId: number;
   sessionPaths: string[];
+  /** Cron jobs owned by the employee (ids captured before the delete). */
+  cronJobIds: string[];
 }
 
 /**

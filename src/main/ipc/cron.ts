@@ -67,16 +67,17 @@ export function registerCronHandlers(bind: Binder): void {
     },
   );
 
-  // Manual "Run now": queue the job's content onto its (employee, chat) session
+  // Manual "Run now": queue the job's content onto its own run session
   // immediately. Does not touch the schedule timestamps.
   bind("cron:runNow", async (_ctx, id: unknown): Promise<boolean> => {
     const safeId = assertNonEmptyString(id, "cron job id", 256);
     return runNow(safeId);
   });
 
-  // Remove a job: stops the live Cron handle and deletes the DB row. Returns
-  // false when the job does not exist (idempotent from the renderer's view).
-  bind("cron:remove", (_ctx, id: unknown): boolean => {
+  // Remove a job: stops the live Cron handle, deletes the DB row and removes
+  // the job's own run session file. Returns false when the job does not exist
+  // (idempotent from the renderer's view).
+  bind("cron:remove", async (_ctx, id: unknown): Promise<boolean> => {
     const safeId = assertString(id, "cron job id");
     if (safeId.trim().length === 0) {
       throw new Error("cron job id must not be empty.");

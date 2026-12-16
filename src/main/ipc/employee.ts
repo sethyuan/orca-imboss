@@ -7,6 +7,7 @@ import { disposeForEmployee } from "../agent/session-queue";
 import { removeChatSessionDir } from "../agent/session-files";
 import { deleteAvatarFiles, saveAvatar } from "../avatars";
 import * as cron from "../cron";
+import * as dbCron from "../db/cron";
 import * as dbEmployees from "../db/employees";
 import { listByEmployee, unlinkSessionFile } from "../db/sessions";
 import {
@@ -61,6 +62,9 @@ export function registerEmployeeHandlers(bind: Binder): void {
     const safeId = assertInteger(id, "employee id");
     // Capture disk session file paths BEFORE the FK cascade wipes the rows.
     const records = listByEmployee(safeId);
+    // Same for the cron jobs: their run session files are derived from the job
+    // ids, which the cascade removes with the employee.
+    const cronJobIds = dbCron.listByEmployee(safeId).map((job) => job.id);
     // Tear down any warm agent sessions for this employee first.
     await disposeForEmployee(safeId);
     const result = dbEmployees.deleteEmployee(safeId);
@@ -68,8 +72,10 @@ export function registerEmployeeHandlers(bind: Binder): void {
     // a chat participant) keeps the session/avatar state intact.
     if (result === "deleted") {
       // The `cron_jobs.employee_id` FK cascade removed the rows, but the live
-      // in-process Cron handles must be stopped explicitly.
+      // in-process Cron handles must be stopped explicitly, and the jobs' own
+      // run session files removed with it.
       cron.stopJobsForEmployee(safeId);
+      await cron.disposeJobSessions(cronJobIds);
       await Promise.all(records.map((r) => unlinkSessionFile(r.session)));
       // Their chat folders may be empty now — drop those too.
       await Promise.all(

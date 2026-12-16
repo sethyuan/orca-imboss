@@ -72,6 +72,12 @@ export interface OpenedSession {
   chatId: number;
   /** Snapshot of the chat title at open time; employee names resolve live. */
   chatTitle: string;
+  /**
+   * Set when this is a cron job's own run session (the read-only view a
+   * work-status room opens for a member whose work is a cron run) instead of
+   * the `(employee, chat)` conversation session.
+   */
+  cronJobId?: string;
 }
 
 /**
@@ -86,31 +92,65 @@ export type OpenedItem =
  *  Also accepts the deeply-readonly valtio snapshot of an `OpenedItem`. */
 export type OpenedItemRef =
   | { kind: "chat"; id: number }
-  | { kind: "session"; employeeId: number; chatId: number };
+  | {
+      kind: "session";
+      employeeId: number;
+      chatId: number;
+      cronJobId?: string;
+    };
 
-/** Stable key for an opened `(employee, chat)` agent session. */
-export function sessionKey(employeeId: number, chatId: number): string {
-  return `${employeeId}/${chatId}`;
+/**
+ * Stable key for an opened agent session: `(employee, chat)`'s conversation
+ * session, or — with `cronJobId` — that cron job's own run session. The job id
+ * is a composite (`chatId/employeeId/jobId`, slashes included), so the suffix
+ * keeps the first two segments parseable.
+ */
+export function sessionKey(
+  employeeId: number,
+  chatId: number,
+  cronJobId?: string,
+): string {
+  const base = `${employeeId}/${chatId}`;
+  return cronJobId === undefined ? base : `${base}#cron:${cronJobId}`;
 }
 
 /** Stable Nav key (drag-and-drop id + order map key) for an opened entry. */
 export function openedItemKey(item: OpenedItemRef): string {
   return item.kind === "chat"
     ? `chat:${item.id}`
-    : `session:${sessionKey(item.employeeId, item.chatId)}`;
+    : `session:${sessionKey(item.employeeId, item.chatId, item.cronJobId)}`;
 }
 
 /** Parse a `sessionKey` back into its ids, or `null` when malformed. */
 export function parseSessionKey(
   key: string,
-): { employeeId: number; chatId: number } | null {
-  const [employeePart, chatPart] = key.split("/");
-  const employeeId = Number(employeePart);
-  const chatId = Number(chatPart);
+): { employeeId: number; chatId: number; cronJobId?: string } | null {
+  const suffix = "#cron:";
+  const suffixAt = key.indexOf(suffix);
+  const base = suffixAt >= 0 ? key.slice(0, suffixAt) : key;
+  const cronJobId =
+    suffixAt >= 0 ? key.slice(suffixAt + suffix.length) : undefined;
+  if (cronJobId !== undefined && cronJobId.length === 0) return null;
+  const parts = base.split("/");
+  if (parts.length !== 2) return null;
+  const employeeId = Number(parts[0]);
+  const chatId = Number(parts[1]);
   if (!Number.isSafeInteger(employeeId) || !Number.isSafeInteger(chatId)) {
     return null;
   }
-  return { employeeId, chatId };
+  return cronJobId === undefined
+    ? { employeeId, chatId }
+    : { employeeId, chatId, cronJobId };
+}
+
+/**
+ * The chat id a composite cron job id names (`chatId/employeeId/jobId`, see
+ * `shared/types/cron.ts`), or `null` when it cannot be read. Only used to close
+ * an opened run-session entry when its chat is deleted.
+ */
+function cronJobChatIdOf(jobId: string): number | null {
+  const chatId = Number(jobId.split("/")[0]);
+  return Number.isSafeInteger(chatId) && chatId > 0 ? chatId : null;
 }
 
 /** Sections of the Settings module. Lifted here so main can deep-link to one. */
@@ -923,8 +963,20 @@ export const appStore = proxy({
     for (const item of [...appStore.openedItems]) {
       if (item.kind === "chat") {
         if (deleted.has(item.id)) appStore.closeChat(item.id);
-      } else if (deleted.has(item.chatId)) {
-        appStore.closeSession(sessionKey(item.employeeId, item.chatId));
+        continue;
+      }
+      // A cron job's run session is addressed to its root chat (for an
+      // assistant job) while the job itself belongs to the room's chat: the
+      // job rows cascade-delete with that chat, so close the entry then too.
+      const jobChatId =
+        item.cronJobId === undefined ? null : cronJobChatIdOf(item.cronJobId);
+      const belongsToDeleted =
+        deleted.has(item.chatId) ||
+        (jobChatId !== null && deleted.has(jobChatId));
+      if (belongsToDeleted) {
+        appStore.closeSession(
+          sessionKey(item.employeeId, item.chatId, item.cronJobId),
+        );
       }
     }
   },
@@ -1373,12 +1425,25 @@ export const appStore = proxy({
    * Open (or focus) an employee's agent session for a chat. The assistant has
    * no session in task group chats (it runs in its root chat), so its requests
    * are redirected to the resolved root chat.
+   *
+   * `cronJobId` opens that cron job's own run session (the read-only view a
+   * work-status room opens for a member whose work is a cron run) rather than
+   * the conversation session: the caller passes the job's own chat, and the
+   * same assistant redirect resolves the chat the run is addressed to.
    */
-  async openAgentSession(employeeId: number, chatId: number): Promise<void> {
+  async openAgentSession(
+    employeeId: number,
+    chatId: number,
+    options?: { cronJobId?: string },
+  ): Promise<void> {
     if (!Number.isSafeInteger(employeeId) || !Number.isSafeInteger(chatId)) {
       return;
     }
     if (employeeId < 0 || chatId <= 0) return;
+    const cronJobId =
+      typeof options?.cronJobId === "string" && options.cronJobId.length > 0
+        ? options.cronJobId
+        : undefined;
 
     let targetChatId = chatId;
     if (employeeId === ASSISTANT_ID) {
@@ -1392,12 +1457,12 @@ export const appStore = proxy({
       }
     }
 
-    const key = sessionKey(employeeId, targetChatId);
+    const key = sessionKey(employeeId, targetChatId, cronJobId);
     const chatTitle = await resolveChatTitle(targetChatId);
     const existing = appStore.openedItems.find(
       (item) =>
         item.kind === "session" &&
-        sessionKey(item.employeeId, item.chatId) === key,
+        sessionKey(item.employeeId, item.chatId, item.cronJobId) === key,
     );
     if (existing?.kind === "session") {
       existing.chatTitle = chatTitle;
@@ -1407,6 +1472,7 @@ export const appStore = proxy({
         employeeId,
         chatId: targetChatId,
         chatTitle,
+        ...(cronJobId !== undefined ? { cronJobId } : {}),
       });
     }
     appStore.activeSessionKey = key;
@@ -1421,7 +1487,7 @@ export const appStore = proxy({
       !appStore.openedItems.some(
         (item) =>
           item.kind === "session" &&
-          sessionKey(item.employeeId, item.chatId) === key,
+          sessionKey(item.employeeId, item.chatId, item.cronJobId) === key,
       )
     ) {
       return;
@@ -1435,7 +1501,7 @@ export const appStore = proxy({
     const index = appStore.openedItems.findIndex(
       (item) =>
         item.kind === "session" &&
-        sessionKey(item.employeeId, item.chatId) === key,
+        sessionKey(item.employeeId, item.chatId, item.cronJobId) === key,
     );
     if (index >= 0) closeOpenedItemAt(index);
   },
@@ -1493,7 +1559,11 @@ export const appStore = proxy({
       appStore.module = "group-chat";
     } else {
       appStore.activeChatId = null;
-      appStore.activeSessionKey = sessionKey(kept.employeeId, kept.chatId);
+      appStore.activeSessionKey = sessionKey(
+        kept.employeeId,
+        kept.chatId,
+        kept.cronJobId,
+      );
       appStore.module = "agent-session";
     }
   },
@@ -1803,7 +1873,7 @@ function closeOpenedItemAt(index: number): void {
 
   const removedSessionKey =
     removed.kind === "session"
-      ? sessionKey(removed.employeeId, removed.chatId)
+      ? sessionKey(removed.employeeId, removed.chatId, removed.cronJobId)
       : null;
   const wasDisplayed =
     removed.kind === "chat"
@@ -1832,7 +1902,11 @@ function closeOpenedItemAt(index: number): void {
     appStore.activeChatId = next.id;
     appStore.module = "group-chat";
   } else {
-    appStore.activeSessionKey = sessionKey(next.employeeId, next.chatId);
+    appStore.activeSessionKey = sessionKey(
+      next.employeeId,
+      next.chatId,
+      next.cronJobId,
+    );
     appStore.module = "agent-session";
   }
 }

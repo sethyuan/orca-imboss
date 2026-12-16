@@ -32,9 +32,12 @@ import {
 } from "./db/work-status";
 import {
   recentlyWorkedChatIds,
-  rememberWorkedChats,
+  rememberWorkedRuns,
+  rememberedCronJobOf,
+  type WorkedRun,
 } from "./work-status-linger";
 import {
+  assistantCronJobByRoot,
   assistantGroupByRoot,
   type RunningSessionRef,
 } from "./work-status-runs";
@@ -70,19 +73,46 @@ import {
  */
 
 /**
- * Live streaming sessions, indexed as `chatId → employeeIds`. Read once per
- * snapshot so a session that starts between two rooms cannot be seen twice.
+ * Live streaming sessions, indexed as `chatId → employeeId → cronJobId` (`null`
+ * for a conversation run). Read once per snapshot so a session that starts
+ * between two rooms cannot be seen twice.
+ *
+ * The same employee can be streaming both a conversation run and a cron job's
+ * run in one chat: the conversation run is what their click opens then, so a
+ * `null` wins over a cron job id.
  */
 function readRunningByChat(
   running: readonly RunningSessionRef[],
-): Map<number, Set<number>> {
-  const byChat = new Map<number, Set<number>>();
+): Map<number, Map<number, string | null>> {
+  const byChat = new Map<number, Map<number, string | null>>();
   for (const session of running) {
-    const set = byChat.get(session.chatId) ?? new Set<number>();
-    set.add(session.employeeId);
-    byChat.set(session.chatId, set);
+    let byEmployee = byChat.get(session.chatId);
+    if (!byEmployee) {
+      byEmployee = new Map<number, string | null>();
+      byChat.set(session.chatId, byEmployee);
+    }
+    const previous = byEmployee.get(session.employeeId);
+    byEmployee.set(
+      session.employeeId,
+      previous === null ? null : (session.cronJobId ?? null),
+    );
   }
   return byChat;
+}
+
+/**
+ * The cron job a member's click opens the run session of: the run in flight
+ * (`null` = the conversation session), or — once it ended — what they last ran
+ * in this room while its window is open.
+ */
+function memberCronJob(
+  chatId: number,
+  employeeId: number,
+  running: Map<number, string | null> | undefined,
+): string | null {
+  const current = running?.get(employeeId);
+  if (current !== undefined) return current;
+  return rememberedCronJobOf(chatId, employeeId) ?? null;
 }
 
 /** One-line bubble label: whitespace collapsed, then clamped by the constant. */
@@ -118,8 +148,9 @@ interface EmployeeLookup {
 
 function toMembers(
   chat: RoomChatRow,
-  running: Set<number> | undefined,
+  running: Map<number, string | null> | undefined,
   assistantRunning: boolean,
+  assistantCronJobId: string | null,
   employees: Map<number, EmployeeLookup>,
 ): WorkRoomMember[] {
   const directEmployeeId = chat.directEmployeeId;
@@ -135,6 +166,7 @@ function toMembers(
         avatar: employee.avatar,
         avatarVersion: employee.avatarVersion,
         running: running?.has(directEmployeeId) === true,
+        cronJobId: memberCronJob(chat.chatId, directEmployeeId, running),
         orchestrator: false,
       },
     ];
@@ -156,6 +188,11 @@ function toMembers(
       running: orchestrator
         ? assistantRunning
         : running?.has(employeeId) === true,
+      cronJobId: orchestrator
+        ? assistantRunning
+          ? assistantCronJobId
+          : (rememberedCronJobOf(chat.chatId, ASSISTANT_ID) ?? null)
+        : memberCronJob(chat.chatId, employeeId, running),
       orchestrator,
     });
     if (members.length >= MAX_ROOM_MEMBERS) break;
@@ -171,6 +208,9 @@ function toMembers(
         avatar: assistant.avatar,
         avatarVersion: assistant.avatarVersion,
         running: assistantRunning,
+        cronJobId: assistantRunning
+          ? assistantCronJobId
+          : (rememberedCronJobOf(chat.chatId, ASSISTANT_ID) ?? null),
         orchestrator: true,
       });
     }
@@ -283,6 +323,9 @@ export function readWorkRooms(
   // Root chat → the group its assistant run is about. Nothing else makes the
   // assistant's orchestration count as work in a group (see `work-status-runs.ts`).
   const assistantGroups = assistantGroupByRoot(running);
+  // Root chat → the cron job that assistant run is a tick of (`null` for any
+  // other run), so the room's orchestrator opens the job's own run session.
+  const assistantCronByRoot = assistantCronJobByRoot(running);
 
   // A live run can be in a group (an employee), in a direct chat (its employee), or
   // in a root chat (the assistant).
@@ -319,7 +362,7 @@ export function readWorkRooms(
   );
 
   const rooms: WorkRoom[] = [];
-  const workedChatIds: number[] = [];
+  const workedRuns: WorkedRun[] = [];
   for (const chat of chats) {
     const directEmployeeId = chat.directEmployeeId;
     const kind: WorkRoomKind = directEmployeeId === null ? "group" : "direct";
@@ -329,18 +372,41 @@ export function readWorkRooms(
       kind === "group" &&
       chat.fromChatId !== null &&
       assistantGroups.get(chat.fromChatId) === chat.chatId;
+    const assistantCronJobId = assistantRunning
+      ? (assistantCronByRoot.get(chat.fromChatId ?? -1) ?? null)
+      : null;
     // Nobody working → not in progress, whatever the card says. A room whose window
     // is still open keeps its place with nobody running in it (see
     // `work-status-linger.ts`), which is also how a finished run's own output still
     // reaches its screen.
     const anyoneRunning = (running?.size ?? 0) > 0 || assistantRunning;
     if (!anyoneRunning && !lingeringChatIds.has(chat.chatId)) continue;
-    if (anyoneRunning) workedChatIds.push(chat.chatId);
 
-    const members = toMembers(chat, running, assistantRunning, employees);
+    const members = toMembers(
+      chat,
+      running,
+      assistantRunning,
+      assistantCronJobId,
+      employees,
+    );
     // A direct room whose employee is gone (deleted or disabled) has nobody to show:
     // an empty room would claim the boss is talking to someone.
     if (kind === "direct" && members.length === 0) continue;
+
+    // This room's window is open (again), and the runs that worked in it are
+    // what a click on the member opens while the room lingers.
+    if (running) {
+      for (const [employeeId, cronJobId] of running) {
+        workedRuns.push({ chatId: chat.chatId, employeeId, cronJobId });
+      }
+    }
+    if (assistantRunning) {
+      workedRuns.push({
+        chatId: chat.chatId,
+        employeeId: ASSISTANT_ID,
+        cronJobId: assistantCronJobId,
+      });
+    }
 
     const latestMessage =
       kind === "direct" ? toLatest(latestByChat.get(chat.chatId)) : null;
@@ -387,8 +453,8 @@ export function readWorkRooms(
   }
 
   // Windows opened this round are remembered for the next one (a chat that is worked
-  // in again restarts its own window).
-  rememberWorkedChats(workedChatIds, now);
+  // in again restarts its own window), with what each member last ran in it.
+  rememberWorkedRuns(workedRuns, now);
 
   // Each kind is capped on its own, and a room someone works in outranks a room whose
   // work already ended — the cap must never drop the live room in favour of a finished

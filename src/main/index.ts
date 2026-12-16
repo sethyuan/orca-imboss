@@ -302,8 +302,10 @@ async function purgeDisabledEmployeesOnStartup(): Promise<void> {
     const purged = purgeDisabledEmployees();
     for (const entry of purged) {
       // The employee row (and its `cron_jobs` via FK cascade) is already gone;
-      // stop the corresponding live Cron handles so they cannot keep firing.
+      // stop the corresponding live Cron handles so they cannot keep firing,
+      // and remove the jobs' own run session files (derived from the job ids).
       cron.stopJobsForEmployee(entry.employeeId);
+      await cron.disposeJobSessions(entry.cronJobIds);
       await Promise.all(entry.sessionPaths.map(unlinkSessionFile));
       deleteAvatarFiles(entry.employeeId);
     }

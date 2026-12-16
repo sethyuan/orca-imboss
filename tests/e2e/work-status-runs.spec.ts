@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { assistantGroupByRoot } from "../../src/main/work-status-runs";
+import {
+  assistantCronJobByRoot,
+  assistantGroupByRoot,
+} from "../../src/main/work-status-runs";
 
 /**
  * Which group an assistant run is "working for" — the rule that keeps one wake from
@@ -43,4 +46,40 @@ test("an unusable group id is ignored rather than mapped", () => {
     { employeeId: 0, chatId: 580, wakeGroupChatId: 1.5 },
   ]);
   expect(byRoot.size).toBe(0);
+});
+
+/**
+ * Which cron job an assistant run in a room is a tick of — the room's
+ * orchestrator click opens that job's own run session instead of the
+ * conversation session.
+ */
+
+test("a group-centred assistant cron tick maps its root to the job", () => {
+  const byRoot = assistantCronJobByRoot([
+    {
+      employeeId: 0,
+      chatId: 575,
+      wakeGroupChatId: 577,
+      cronJobId: "577/0/nightly",
+    },
+  ]);
+  expect([...byRoot]).toEqual([[575, "577/0/nightly"]]);
+});
+
+test("a non-cron assistant run maps to null (its conversation session)", () => {
+  const byRoot = assistantCronJobByRoot([
+    { employeeId: 0, chatId: 575, wakeGroupChatId: 577, cronJobId: null },
+    { employeeId: 0, chatId: 576, wakeGroupChatId: 578 },
+  ]);
+  expect(byRoot.get(575)).toBeNull();
+  expect(byRoot.get(576)).toBeNull();
+});
+
+test("an assistant cron tick that is not about a group maps nothing", () => {
+  // A root-chat job (no wake group) puts no room on the board at all.
+  expect(
+    assistantCronJobByRoot([
+      { employeeId: 0, chatId: 575, cronJobId: "575/0/daily" },
+    ]).size,
+  ).toBe(0);
 });

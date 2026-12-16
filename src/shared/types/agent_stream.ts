@@ -97,5 +97,10 @@ export type AgentStreamEvent =
 export interface AgentStreamPayload {
   employeeId: number;
   chatId: number;
+  /**
+   * The cron job whose own run session emitted the event (`wakeCronJob`);
+   * absent for the `(employee, chat)` conversation session.
+   */
+  cronJobId?: string;
   event: AgentStreamEvent;
 }

@@ -8,17 +8,25 @@ import {
 } from "../agent/session-view";
 import { deleteSession, getSession, setSession } from "../db/sessions";
 import { getRevealer } from "../platform";
-import { assertInteger, assertString } from "./helpers";
+import { assertCronJobId, assertInteger, assertString } from "./helpers";
 import type { Binder } from "../rpc/types";
 
 export function registerSessionHandlers(bind: Binder): void {
   // Projected, read-only view of a persistent `(employee, chat)` agent
-  // session. Never exposes system prompts / tool args / tool results.
-  bind("sessions:entries", (_ctx, employeeId: unknown, chatId: unknown) => {
-    const safeEmployee = assertInteger(employeeId, "employee id");
-    const safeChat = assertInteger(chatId, "chat id");
-    return readSessionView(safeEmployee, safeChat);
-  });
+  // session — or, with `cronJobId`, of that cron job's own run session. Never
+  // exposes system prompts / tool args / tool results.
+  bind(
+    "sessions:entries",
+    (_ctx, employeeId: unknown, chatId: unknown, cronJobId: unknown) => {
+      const safeEmployee = assertInteger(employeeId, "employee id");
+      const safeChat = assertInteger(chatId, "chat id");
+      return readSessionView(
+        safeEmployee,
+        safeChat,
+        assertCronJobId(cronJobId),
+      );
+    },
+  );
 
   bind("sessions:get", (_ctx, employeeId: unknown, chatId: unknown) => {
     const safeEmployee = assertInteger(employeeId, "employee id");
@@ -63,6 +71,7 @@ export function registerSessionHandlers(bind: Binder): void {
       chatId: unknown,
       entryId: unknown,
       index: unknown,
+      cronJobId: unknown,
     ) => {
       const safeEmployee = assertInteger(employeeId, "employee id");
       const safeChat = assertInteger(chatId, "chat id");
@@ -71,7 +80,11 @@ export function registerSessionHandlers(bind: Binder): void {
       if (safeIndex < 0) {
         throw new Error("Attachment index must be non-negative.");
       }
-      const entries = await readSessionEntries(safeEmployee, safeChat);
+      const entries = await readSessionEntries(
+        safeEmployee,
+        safeChat,
+        assertCronJobId(cronJobId),
+      );
       const entry = entries.find((candidate) => candidate.id === safeEntryId);
       if (entry === undefined || entry.type !== "message") {
         throw new Error("Session entry does not exist.");

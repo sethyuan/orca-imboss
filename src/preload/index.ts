@@ -553,17 +553,25 @@ const api = {
   },
 
   agentSession: {
-    bind: (employeeId: number, chatId: number) =>
+    /**
+     * Receive the streamed events of one session. `cronJobId` (optional) names
+     * a cron job's own run session instead of the `(employee, chat)`
+     * conversation session — the read-only view a work-status room opens for a
+     * running job (`cronJobId` must be a job of that `(employee, chat)`).
+     */
+    bind: (employeeId: number, chatId: number, cronJobId?: string) =>
       ipcRenderer.invoke(
         "agentSession:bind",
         employeeId,
         chatId,
+        cronJobId,
       ) as Promise<void>,
-    unbind: (employeeId: number, chatId: number) =>
+    unbind: (employeeId: number, chatId: number, cronJobId?: string) =>
       ipcRenderer.invoke(
         "agentSession:unbind",
         employeeId,
         chatId,
+        cronJobId,
       ) as Promise<void>,
     /**
      * Interrupt every agent session belonging to a chat (task group): its
@@ -581,11 +589,12 @@ const api = {
      * stays alive. Returns whether a streaming run was actually interrupted;
      * `false` is the harmless no-op when the session is idle.
      */
-    interruptTurn: (employeeId: number, chatId: number) =>
+    interruptTurn: (employeeId: number, chatId: number, cronJobId?: string) =>
       ipcRenderer.invoke(
         "agentSession:interruptTurn",
         employeeId,
         chatId,
+        cronJobId,
       ) as Promise<boolean>,
     /**
      * Send a message into exactly one `(employee, chat)` agent session (the
@@ -627,22 +636,29 @@ const api = {
      * Cosmetic run state of one session (labels + the interrupt chip's enabled
      * state). Not authoritative for routing: `send` re-checks it main-side.
      */
-    state: (employeeId: number, chatId: number) =>
+    state: (employeeId: number, chatId: number, cronJobId?: string) =>
       ipcRenderer.invoke(
         "agentSession:state",
         employeeId,
         chatId,
+        cronJobId,
       ) as Promise<AgentSessionRunState>,
     onEvent: (cb: (payload: AgentStreamPayload) => void) =>
       on<AgentStreamPayload>("agentSession:event", cb),
   },
 
   sessions: {
-    /** Projected, read-only session view (no system prompt / tool args / results). */
-    entries: (employeeId: number, chatId: number) =>
-      ipcRenderer.invoke("sessions:entries", employeeId, chatId) as Promise<
-        AgentSessionViewEntry[]
-      >,
+    /**
+     * Projected, read-only session view (no system prompt / tool args /
+     * results). `cronJobId` (optional) reads that cron job's own run session.
+     */
+    entries: (employeeId: number, chatId: number, cronJobId?: string) =>
+      ipcRenderer.invoke(
+        "sessions:entries",
+        employeeId,
+        chatId,
+        cronJobId,
+      ) as Promise<AgentSessionViewEntry[]>,
     get: (employeeId: number, chatId: number) =>
       ipcRenderer.invoke(
         "sessions:get",
@@ -675,6 +691,7 @@ const api = {
       chatId: number,
       entryId: string,
       index: number,
+      cronJobId?: string,
     ) =>
       ipcRenderer.invoke(
         "sessions:revealAttachment",
@@ -682,6 +699,7 @@ const api = {
         chatId,
         entryId,
         index,
+        cronJobId,
       ) as Promise<void>,
   },
 

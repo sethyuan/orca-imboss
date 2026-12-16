@@ -40,6 +40,27 @@ export function assertSendId(value: unknown): string | undefined {
   return id;
 }
 
+/** Longest cron job id a session-view IPC caller may name (composite `chatId/employeeId/jobId`). */
+const MAX_CRON_JOB_ID_LENGTH = 256;
+
+/**
+ * Validate the optional cron job id naming a cron job's own run session
+ * (`agentSession:bind`, `sessions:entries`, …). `undefined`/`null` mean the
+ * `(employee, chat)` conversation session. It is only a lookup key: main
+ * re-checks that a job row belongs to the named `(employee, chat)` before it
+ * reads or binds anything.
+ */
+export function assertCronJobId(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const id = assertString(value, "cron job id");
+  if (id.length === 0 || id.length > MAX_CRON_JOB_ID_LENGTH) {
+    throw new Error(
+      `cron job id must be 1-${MAX_CRON_JOB_ID_LENGTH} characters.`,
+    );
+  }
+  return id;
+}
+
 export function assertObject(
   value: unknown,
   field: string,

@@ -22,7 +22,7 @@ import { agentPrompt, validateAttachmentsPayload } from "../attachment-prompt";
 import { validateCommentsPayload, withComments } from "../comment-prompt";
 import { withBossDirectHint } from "../agent/boss-direct-prompt";
 import { expandLeadingPromptCommand } from "../agent/prompts";
-import { assertInteger, assertString } from "./helpers";
+import { assertCronJobId, assertInteger, assertString } from "./helpers";
 
 /**
  * Mirrors the `messages.content` limit. A session prompt is not stored there,
@@ -52,26 +52,34 @@ const MAX_STEER_ID_LENGTH = 64;
  * itself is created lazily on the first `deliver(...)` (chat send / cron), so
  * binding a chat does not build a Pi session. `agentSession:unbind` removes the
  * registration.
+ *
+ * An optional `cronJobId` addresses that cron job's own run session instead of
+ * the conversation session (bind / unbind / state / interruptTurn); it must
+ * name a job of the given `(employee, chat)` — the session queue re-checks the
+ * job row before binding anything. Sending (`agentSession:send`) stays on the
+ * conversation session: a cron run is viewed read-only.
  */
 export function registerAgentSessionHandlers(rpc: Binder): void {
   rpc(
     "agentSession:bind",
-    (ctx, employeeId: unknown, chatId: unknown): void => {
+    (ctx, employeeId: unknown, chatId: unknown, cronJobId: unknown): void => {
       bindSession(
         assertInteger(employeeId, "employee id"),
         assertInteger(chatId, "chat id"),
         ctx.subscriber,
+        assertCronJobId(cronJobId),
       );
     },
   );
 
   rpc(
     "agentSession:unbind",
-    (ctx, employeeId: unknown, chatId: unknown): void => {
+    (ctx, employeeId: unknown, chatId: unknown, cronJobId: unknown): void => {
       unbind(
         assertInteger(employeeId, "employee id"),
         assertInteger(chatId, "chat id"),
         ctx.subscriber,
+        assertCronJobId(cronJobId),
       );
     },
   );
@@ -88,10 +96,16 @@ export function registerAgentSessionHandlers(rpc: Binder): void {
   // stays alive. Returns whether a streaming run was actually interrupted.
   rpc(
     "agentSession:interruptTurn",
-    (_ctx, employeeId: unknown, chatId: unknown): Promise<boolean> =>
+    (
+      _ctx,
+      employeeId: unknown,
+      chatId: unknown,
+      cronJobId: unknown,
+    ): Promise<boolean> =>
       interruptTurn(
         assertInteger(employeeId, "employee id"),
         assertInteger(chatId, "chat id"),
+        assertCronJobId(cronJobId),
       ),
   );
 
@@ -100,10 +114,16 @@ export function registerAgentSessionHandlers(rpc: Binder): void {
   // re-checks the live session.
   rpc(
     "agentSession:state",
-    (_ctx, employeeId: unknown, chatId: unknown): AgentSessionRunState =>
+    (
+      _ctx,
+      employeeId: unknown,
+      chatId: unknown,
+      cronJobId: unknown,
+    ): AgentSessionRunState =>
       readRunState(
         assertInteger(employeeId, "employee id"),
         assertInteger(chatId, "chat id"),
+        assertCronJobId(cronJobId),
       ),
   );
 

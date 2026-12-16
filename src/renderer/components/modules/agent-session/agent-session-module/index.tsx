@@ -22,6 +22,13 @@ import "./index.css";
 export interface AgentSessionModuleProps {
   employeeId: number;
   chatId: number;
+  /**
+   * Set when this is a cron job's own run session (the read-only view a
+   * work-status room opens for a member whose work is a cron run): the chat is
+   * the one the run is addressed to (`cronRunChatId`), and there is no composer
+   * — a job's run is not a conversation the boss types into.
+   */
+  cronJobId?: string;
 }
 
 /**
@@ -37,7 +44,9 @@ export interface AgentSessionModuleProps {
 export function AgentSessionModule({
   employeeId,
   chatId,
+  cronJobId,
 }: AgentSessionModuleProps): React.JSX.Element {
+  const isCron = cronJobId !== undefined;
   const { data, openedItems, sessionComments } = useApp();
   /**
    * Failure of the header's "open this session's conversation" link. Kept apart
@@ -50,7 +59,10 @@ export function AgentSessionModule({
   /** Synchronous mirror of `linkBusy` (guards double clicks in one frame). */
   const linkBusyRef = useRef(false);
 
-  const view = useSessionView(employeeId, chatId, { draftSurface: "session" });
+  const view = useSessionView(employeeId, chatId, {
+    draftSurface: "session",
+    cronJobId,
+  });
   const {
     streaming,
     threadRef,
@@ -65,7 +77,7 @@ export function AgentSessionModule({
   // the prompt **is** the storage of a comment written here: the projection reads
   // it back (`entry.comments`) and the layer draws both the cards and the tints
   // from it. Drafts live on the store per session key, like this composer's text.
-  const draftKey = sessionKey(employeeId, chatId);
+  const draftKey = sessionKey(employeeId, chatId, cronJobId);
   const pendingComments = sessionComments[draftKey] ?? EMPTY_COMMENTS;
   const sentComments = useMemo(
     () =>
@@ -108,13 +120,19 @@ export function AgentSessionModule({
       ),
     [view.entries],
   );
-  const chatAnnotation = useSessionImageAnnotations(draftKey, annotationRows);
+  // A cron run's transcript is read-only: nothing can be annotated or
+  // commented there (the thread gets no surfaces at all).
+  const chatAnnotation = useSessionImageAnnotations(
+    draftKey,
+    isCron ? [] : annotationRows,
+  );
 
   const sessionItem = openedItems.find(
     (item) =>
       item.kind === "session" &&
       item.employeeId === employeeId &&
-      item.chatId === chatId,
+      item.chatId === chatId &&
+      item.cronJobId === cronJobId,
   );
   const session = sessionItem?.kind === "session" ? sessionItem : null;
   const employee = data.employees.items.find((e) => e.id === employeeId);
@@ -201,6 +219,9 @@ export function AgentSessionModule({
             first control towards the middle). Same order and styling as the
             chat views: the panel entry sits immediately left of find. */}
         <div className="imb-session-header-actions">
+          {isCron && (
+            <span className="imb-session-cron-tag">{t("Scheduled task")}</span>
+          )}
           {/* Interrupts the current turn of *this* session only (queued work is
             kept, the session stays alive). One click, no confirmation: stopping
             a single turn is cheap and simply talking again resumes the work.
@@ -216,17 +237,20 @@ export function AgentSessionModule({
             confirm={false}
             disabled={!streaming}
             onInterrupt={() =>
-              imb.agentSession.interruptTurn(employeeId, chatId)
+              imb.agentSession.interruptTurn(employeeId, chatId, cronJobId)
             }
           >
             <IconHalt />
           </HaltButton>
-          <MyMessageJump
-            threadRef={threadRef}
-            entries={myEntries}
-            onSelect={jumpToEntry}
-            onLatest={jumpToLatest}
-          />
+          {/* A cron run's transcript has no "boss's own messages" to list. */}
+          {!isCron && (
+            <MyMessageJump
+              threadRef={threadRef}
+              entries={myEntries}
+              onSelect={jumpToEntry}
+              onLatest={jumpToLatest}
+            />
+          )}
           {/* Find entry: the same action as ⌘F (open + focus, or re-select the
               term when the bar is already up). `aria-pressed` states whether
               the bar is open; it never toggles it closed — that would make the
@@ -253,8 +277,8 @@ export function AgentSessionModule({
       </div>
       <SessionThread
         view={view}
-        comments={commentSurface}
-        annotation={chatAnnotation}
+        comments={isCron ? undefined : commentSurface}
+        annotation={isCron ? null : chatAnnotation}
       />
       {view.error !== null || view.runError !== null || linkError !== null ? (
         // In flow, above the composer: the shared `.imb-chat-error` is a fixed
@@ -263,16 +287,27 @@ export function AgentSessionModule({
           {view.error ?? view.runError ?? linkError}
         </p>
       ) : null}
-      {/* The view's only write affordance — injects into this very session
-          (nothing is written to the conversation). */}
-      <SessionComposer
-        employeeId={employeeId}
-        chatId={chatId}
-        employeeName={employeeName}
-        streaming={streaming}
-        refill={view.refill}
-        onSent={view.handleSent}
-      />
+      {isCron ? (
+        // A cron job's own run session is read-only: the job's output is posted
+        // to its chat (and the room's screen shows the chat), so there is
+        // nothing for the boss to type into this transcript.
+        <p className="imb-session-readonly">
+          {t(
+            "Scheduled task run session — read-only. The task's output is posted to its chat.",
+          )}
+        </p>
+      ) : (
+        /* The view's only write affordance — injects into this very session
+           (nothing is written to the conversation). */
+        <SessionComposer
+          employeeId={employeeId}
+          chatId={chatId}
+          employeeName={employeeName}
+          streaming={streaming}
+          refill={view.refill}
+          onSent={view.handleSent}
+        />
+      )}
     </>
   );
 

@@ -89,7 +89,16 @@ export interface StageCallbacks {
     content: HudBubbleContent | null,
   ): void;
   openRoom(chatId: number): void;
-  openSession(chatId: number, employeeId: number): void;
+  /**
+   * Open the agent session of one member of a room. `cronJobId` is the member's
+   * cron job whose own run session did the work shown (`null` for a
+   * conversation run — the view then opens the `(employee, chat)` session).
+   */
+  openSession(
+    chatId: number,
+    employeeId: number,
+    cronJobId: string | null,
+  ): void;
   /** The GPU context is gone for good: the module must switch to its 2D board. */
   onContextLost(): void;
 }
@@ -957,7 +966,18 @@ export function createWorkStatusStage(
       return;
     }
     if (hoverPerson !== null && hoverPerson.chatId === focusedChatId) {
-      callbacks.openSession(hoverPerson.chatId, hoverPerson.employeeId);
+      // The member's run may have changed since the scene built its pick
+      // targets (a run ended, a cron tick started): read it from the latest
+      // snapshot, not from the owner record.
+      const room = rooms.find((item) => item.chatId === hoverPerson!.chatId);
+      const member = room?.members.find(
+        (item) => item.employeeId === hoverPerson!.employeeId,
+      );
+      callbacks.openSession(
+        hoverPerson.chatId,
+        hoverPerson.employeeId,
+        member?.cronJobId ?? null,
+      );
       return;
     }
     if (hoverScreenId === focusedChatId) {

@@ -111,8 +111,14 @@ export function sendEventTo(
   employeeId: number,
   chatId: number,
   event: AgentStreamEvent,
+  cronJobId?: string,
 ): void {
-  const payload: AgentStreamPayload = { employeeId, chatId, event };
+  const payload: AgentStreamPayload = {
+    employeeId,
+    chatId,
+    ...(cronJobId !== undefined ? { cronJobId } : {}),
+    event,
+  };
   for (const sender of senders) {
     try {
       if (sender.alive) {

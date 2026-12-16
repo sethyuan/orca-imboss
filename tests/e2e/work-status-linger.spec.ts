@@ -37,6 +37,7 @@ function room(chatId: number, lastActiveAt = 100): WorkRoom {
         avatar: null,
         avatarVersion: null,
         running: true,
+        cronJobId: null,
         orchestrator: false,
       },
       {
@@ -45,6 +46,7 @@ function room(chatId: number, lastActiveAt = 100): WorkRoom {
         avatar: null,
         avatarVersion: null,
         running: false,
+        cronJobId: null,
         orchestrator: false,
       },
     ],

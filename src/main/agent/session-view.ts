@@ -14,8 +14,11 @@ import {
 import { splitBossDirectHint } from "./boss-direct-prompt";
 import { isAnswerPrompt } from "./ask-answer-prompt";
 import { getAgentSessionsDir } from "../data-dir";
+import * as dbCron from "../db/cron";
 import * as dbMessages from "../db/messages";
 import { getSession } from "../db/sessions";
+import { cronSessionPathFor } from "./cron-session";
+import { cronRunChatId } from "./cron-run";
 import { INTERRUPT_MARKER } from "./interrupt-marker";
 import { loadPiSdk } from "./pi-sdk";
 import { formatToolArgsDetail, summarizeToolArgs } from "./tool-args";
@@ -33,6 +36,11 @@ import { formatToolArgsDetail, summarizeToolArgs } from "./tool-args";
  * prompts are reduced to a bare `wake` separator (no text) so the view can draw
  * one batch boundary per wake. Runs are linear in this app, so raw append order
  * is the transcript order (`getEntries()`).
+ *
+ * `cronJobId` projects a cron job's own run session instead of the
+ * `(employee, chat)` conversation session (`cron-session.ts`): the transcript of
+ * the job's latest tick (the view omits the carried `usage` ledger entries,
+ * which are not messages).
  */
 
 /**
@@ -46,9 +54,10 @@ const MAX_LIVE_BLOCKS = 200;
 export async function readSessionView(
   employeeId: number,
   chatId: number,
+  cronJobId?: string,
 ): Promise<AgentSessionViewEntry[]> {
   return projectEntries(
-    await readSessionEntries(employeeId, chatId),
+    await readSessionEntries(employeeId, chatId, cronJobId),
     resolveAskCard,
   );
 }
@@ -78,6 +87,11 @@ type AskCardResolver = (
  * shared front half of every session reader (this projection and
  * `readLastAssistantMessage` in `session-stat.ts`).
  *
+ * `cronJobId` reads the job's own run session file instead (`cron-session.ts`);
+ * it must name a job that belongs to this `(employee, chat)` (the job's chat,
+ * or the root chat for an assistant job on a task group — see `cronRunChatId`),
+ * so a renderer-supplied id can never read another session's file.
+ *
  * Returns an empty list instead of throwing: a missing/corrupt/zero-byte
  * session file, an unknown pair and a path outside the session store all
  * degrade to "nothing persisted". Callers never need their own guard.
@@ -85,16 +99,14 @@ type AskCardResolver = (
 export async function readSessionEntries(
   employeeId: number,
   chatId: number,
+  cronJobId?: string,
 ): Promise<SessionEntry[]> {
-  const record = getSession(employeeId, chatId);
-  if (!record || !isInsideSessionsDir(record.session)) return [];
+  const file = sessionFileOf(employeeId, chatId, cronJobId);
+  if (file === null || !isInsideSessionsDir(file)) return [];
 
   try {
     const pi = await loadPiSdk();
-    const manager = pi.SessionManager.open(
-      record.session,
-      getAgentSessionsDir(),
-    );
+    const manager = pi.SessionManager.open(file, getAgentSessionsDir());
     return manager.getEntries();
   } catch (err) {
     // A missing/corrupt/zero-byte session file must degrade to an empty read,
@@ -105,6 +117,25 @@ export async function readSessionEntries(
     );
     return [];
   }
+}
+
+/**
+ * The file behind one session identity: the recorded conversation file, or the
+ * run session of a cron job that belongs to this `(employee, chat)`.
+ */
+function sessionFileOf(
+  employeeId: number,
+  chatId: number,
+  cronJobId?: string,
+): string | null {
+  if (cronJobId === undefined) {
+    return getSession(employeeId, chatId)?.session ?? null;
+  }
+  const job = dbCron.getJob(cronJobId);
+  if (!job || job.employeeId !== employeeId || cronRunChatId(job) !== chatId) {
+    return null;
+  }
+  return cronSessionPathFor(job.id);
 }
 
 /** Map raw session entries to the renderer DTO list. */

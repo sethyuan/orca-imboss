@@ -23,10 +23,10 @@ import { notifyWorkStatusChanged } from "./work-status-events";
 export async function deleteChatTree(chatId: number): Promise<number[]> {
   const chatIds = dbChats.listChatTreeIds(chatId);
   if (chatIds.length === 0) return [];
-  // Stop the live timers first: the FK cascade removes the `cron_jobs` rows
-  // when the chats are deleted, but the in-process Cron handles would
-  // otherwise keep firing into a now-deleted chat.
-  cron.stopJobsForChats(chatIds);
+  // Stop the live timers and tear down the cron jobs' own run sessions (and
+  // their files) first: the FK cascade removes the `cron_jobs` rows when the
+  // chats are deleted, and with the rows the job ids that name those files.
+  await cron.disposeJobsForChats(chatIds);
   // Capture disk session file paths BEFORE the FK cascade wipes the rows.
   const records = chatIds.flatMap((id) => listByChat(id));
   // Tear down any warm agent sessions for these chats before files go away.

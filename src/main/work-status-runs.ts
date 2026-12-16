@@ -24,6 +24,12 @@ export interface RunningSessionRef {
    * (employees already run *inside* the group they work for).
    */
   wakeGroupChatId?: number | null;
+  /**
+   * Cron job whose own run session this run is (`wakeCronJob`), or `null` /
+   * absent for a conversation run. The room's click opens that job's run
+   * session instead of the `(employee, chat)` conversation session.
+   */
+  cronJobId?: string | null;
 }
 
 /**
@@ -47,6 +53,39 @@ export function assistantGroupByRoot(
       continue;
     }
     byRoot.set(run.chatId, group);
+  }
+  return byRoot;
+}
+
+/**
+ * Root chat id → the cron job an assistant run there is a tick of, or `null`
+ * for a run that is not a cron tick.
+ *
+ * Only runs about a task group (a valid `wakeGroupChatId`) are listed — the
+ * same set `assistantGroupByRoot` maps — because those are the only assistant
+ * runs a room shows, and the room's orchestrator member opens that job's own
+ * run session (see `.pi/facts/cron-run-session-isolation.md`).
+ */
+export function assistantCronJobByRoot(
+  running: readonly RunningSessionRef[],
+): Map<number, string | null> {
+  const byRoot = new Map<number, string | null>();
+  for (const run of running) {
+    if (run.employeeId !== ASSISTANT_ID) continue;
+    const group = run.wakeGroupChatId;
+    if (
+      typeof group !== "number" ||
+      !Number.isSafeInteger(group) ||
+      group <= 0
+    ) {
+      continue;
+    }
+    byRoot.set(
+      run.chatId,
+      typeof run.cronJobId === "string" && run.cronJobId.length > 0
+        ? run.cronJobId
+        : null,
+    );
   }
   return byRoot;
 }

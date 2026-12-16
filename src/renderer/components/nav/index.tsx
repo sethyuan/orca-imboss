@@ -305,12 +305,19 @@ export function Nav(): React.JSX.Element {
                           />
                         );
                       }
-                      const key = sessionKey(item.employeeId, item.chatId);
+                      const key = sessionKey(
+                        item.employeeId,
+                        item.chatId,
+                        item.cronJobId,
+                      );
                       const employee = data.employees.items.find(
                         (e) => e.id === item.employeeId,
                       );
                       const name = employee?.name ?? t("Unnamed");
-                      const label = `${name} · ${item.chatTitle}`;
+                      const label =
+                        item.cronJobId === undefined
+                          ? `${name} · ${item.chatTitle}`
+                          : `${name} · ${item.chatTitle} · ${t("Scheduled task")}`;
                       return (
                         <NavSessionButton
                           key={itemKey}

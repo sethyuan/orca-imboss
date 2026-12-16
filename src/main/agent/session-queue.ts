@@ -1,21 +1,24 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { ASSISTANT_ID } from "@shared/constants/employees";
-import { readChatPrompt } from "@shared/constants/prompts";
+import { cronJobGroupPrompt, readChatPrompt } from "@shared/constants/prompts";
 import type {
   AgentProgressKind,
   AgentSessionRunState,
   AgentSessionSendResult,
   AgentSessionSteerPhase,
   AgentSessionSteerRevokeResult,
+  CronJob,
   MessageAttachment,
 } from "@shared/types";
 import type { Subscriber } from "../rpc/types";
 import * as dbChats from "../db/chats";
+import * as dbCron from "../db/cron";
 import * as dbEmployees from "../db/employees";
 import * as dbMessages from "../db/messages";
 import { notifyAlert } from "../notifications";
 import { notifyWorkStatusChanged } from "../work-status-events";
 import { alertOneLine } from "./alert-text";
+import { cronRunChatId } from "./cron-run";
 import { errorEvent, sendEventTo, toStreamEvent } from "./agent-events";
 import { getAgentEnvironment } from "./environment";
 import { recordRunFailure } from "./run-failure";
@@ -81,6 +84,18 @@ const INTERRUPTED_NOTICE_CONTENT =
 interface QueueState {
   employeeId: number;
   chatId: number;
+  /**
+   * Cron job whose own run session this state is (see `wakeCronJob`); absent
+   * for the `(employee, chat)` conversation session. A job's state is a
+   * separate key, so the two do not share a queue, a context or a lifetime.
+   */
+  cronJobId?: string;
+  /**
+   * The chat a cron job was defined in. Only differs from `chatId` for an
+   * assistant job on a task group (the state runs in the root chat, see
+   * `wakeCronJob`). Kept so deleting that chat tears this state down with it.
+   */
+  cronJobChatId?: number;
   /** App wrapper, persistent across queued messages until idle disposal. */
   session?: AppAgentSession;
   busy: boolean;
@@ -232,8 +247,9 @@ export interface DeliverOptions {
    * streaming. Defaults to `"queue"` (the classic serialized behavior).
    *
    * Used for human-triggered ingress: composer send, inbound integrations,
-   * @-mention notify wakes and ask answers. Non-human wakes (cron ticks,
-   * manual `runNow`) keep the default queue.
+   * @-mention notify wakes and ask answers. Internal wakes that must not
+   * interrupt a run in flight (a progress reminder, a run-recovery wake) keep
+   * the default queue. Cron ticks never come through `deliver` (`wakeCronJob`).
    */
   mode?: "steer" | "queue";
   /**
@@ -272,10 +288,11 @@ export interface DeliverOptions {
    *
    * Only `wakeAgent` sets it, and only when it redirects the assistant from a
    * task group to its root-chat session — the one wake whose target chat cannot
-   * say which group the work belongs to. Two readers depend on it: `imb_progress`
-   * (a card may omit `groupChatId` and mean "the group that woke me") and the
-   * work-status board (only that group counts as the assistant's current work,
-   * see `work-status-runs.ts`).
+   * say which group the work belongs to. `wakeCronJob` sets it on a cron job's
+   * own state when the job was defined in a task group. Two readers depend on
+   * it: `imb_progress` (a card may omit `groupChatId` and mean "the group that
+   * woke me") and the work-status board (only that group counts as the
+   * assistant's current work, see `work-status-runs.ts`).
    */
   wakeGroupChatId?: number;
 }
@@ -366,11 +383,16 @@ export async function deliver(
     }
     if (steered !== null) return { mode: "steer", steerId: steered };
   }
+  enqueue(state, text);
+  return { mode: "queued" };
+}
+
+/** Append one text to a state's serialized queue and make sure it gets drained. */
+function enqueue(state: QueueState, text: string): void {
   state.queue.push(text);
-  if (state.busy) return { mode: "queued" };
+  if (state.busy) return;
   state.busy = true;
   void drain(state);
-  return { mode: "queued" };
 }
 
 /**
@@ -526,10 +548,16 @@ function takeWithdrawnMessage(record: SteerRecord): MessageAttachment[] {
 
 /** Push one record's new phase to this key's bound windows (same channel as the stream). */
 function emitSteerState(state: QueueState, record: SteerRecord): void {
-  sendEventTo(state.boundSenders, state.employeeId, state.chatId, {
-    type: "steer_state",
-    steer: steerStateOf(record),
-  });
+  sendEventTo(
+    state.boundSenders,
+    state.employeeId,
+    state.chatId,
+    {
+      type: "steer_state",
+      steer: steerStateOf(record),
+    },
+    state.cronJobId,
+  );
 }
 
 /**
@@ -542,12 +570,16 @@ function emitSteerState(state: QueueState, record: SteerRecord): void {
  * cosmetic — `deliver()` re-checks the live session before steering,
  * `revokeSteer()` re-validates the record before touching the queue, and
  * `interruptTurn()` has the exact same `isStreaming` gate.
+ *
+ * `cronJobId` addresses the run session of a cron job (`wakeCronJob`); omitted,
+ * it is the `(employee, chat)` conversation session.
  */
 export function readRunState(
   employeeId: number,
   chatId: number,
+  cronJobId?: string,
 ): AgentSessionRunState {
-  const state = states.get(keyFor(employeeId, chatId));
+  const state = states.get(keyFor(employeeId, chatId, cronJobId));
   if (!state || state.disposed) return { streaming: false };
   return {
     streaming: state.session?.isStreaming ?? false,
@@ -557,7 +589,8 @@ export function readRunState(
 }
 
 /**
- * Every `(employee, chat)` session that is streaming a run right now.
+ * Every session that is streaming a run right now, cron jobs' own run sessions
+ * included (a running cron job counts as work, like any other run).
  *
  * Side-effect free in the same way as `readRunState`: it only reads states that
  * already exist, so calling it never creates a queue state or a Pi session.
@@ -569,11 +602,14 @@ export function listRunningSessions(): Array<{
   chatId: number;
   /** The group this run is about (assistant runs only), see `QueueState`. */
   wakeGroupChatId: number | null;
+  /** The cron job whose run this is, or `null` for a conversation run. */
+  cronJobId: string | null;
 }> {
   const running: Array<{
     employeeId: number;
     chatId: number;
     wakeGroupChatId: number | null;
+    cronJobId: string | null;
   }> = [];
   for (const state of states.values()) {
     if (state.disposed) continue;
@@ -582,6 +618,7 @@ export function listRunningSessions(): Array<{
       employeeId: state.employeeId,
       chatId: state.chatId,
       wakeGroupChatId: state.wakeGroupChatId ?? null,
+      cronJobId: state.cronJobId ?? null,
     });
   }
   return running;
@@ -591,14 +628,20 @@ export function listRunningSessions(): Array<{
  * The task group whose message woke this session's current run, or `null` when
  * nothing group-shaped did.
  *
+ * `cronJobId` addresses the run session of a cron job (`wakeCronJob`); omitted,
+ * it is the `(employee, chat)` conversation session.
+ *
  * Side-effect free, like `readSessionActivity`: asking about a session must never
  * create a queue state (or a Pi session) for it.
  */
 export function readWakeGroup(
   employeeId: number,
   chatId: number,
+  cronJobId?: string,
 ): number | null {
-  return states.get(keyFor(employeeId, chatId))?.wakeGroupChatId ?? null;
+  return (
+    states.get(keyFor(employeeId, chatId, cronJobId))?.wakeGroupChatId ?? null
+  );
 }
 
 /**
@@ -689,7 +732,8 @@ function readLiveProgress(state: QueueState): LiveProgress {
  * with a prompt that names the group chat to read.
  *
  * `opts` is forwarded to `deliver` — human-triggered wakes (@-mention notify,
- * ask answers) pass `{ mode: "steer" }`; cron wakes use the default queue.
+ * ask answers) pass `{ mode: "steer" }`. Cron ticks do not come through here:
+ * they run in the job's own session (`wakeCronJob`).
  */
 export async function wakeAgent(
   employeeId: number,
@@ -697,8 +741,8 @@ export async function wakeAgent(
   fallbackText: string,
   opts?: DeliverOptions,
 ): Promise<void> {
-  // Guard: a cron tick can race with chat deletion. If the chat is already
-  // gone, drop the wake instead of materializing an orphan session for it.
+  // Guard: a wake can race with chat deletion. If the chat is already gone,
+  // drop the wake instead of materializing an orphan session for it.
   if (!dbChats.getChat(chatId)) return;
   let targetChatId = chatId;
   let text = fallbackText;
@@ -714,6 +758,40 @@ export async function wakeAgent(
   }
   await ensureSessionFile(employeeId, targetChatId);
   await deliver(employeeId, targetChatId, text, opts);
+}
+
+/**
+ * Run one cron tick, in the job's own run session (see `cron-session.ts`).
+ *
+ * Deliberately separate from `wakeAgent`: the tick never enters the
+ * `(employee, chat)` conversation session — it has its own queue state, its own
+ * Pi session and a clean context on every tick. It is still the job's chat that
+ * the run belongs to: tools use it as their calling chat, so a result is posted
+ * where the job was created.
+ *
+ * For the assistant that chat is its root chat (it has no session in a task
+ * group), so a job defined in a task group delivers its own content plus a note
+ * naming the group — not the bare "read chat X" wake `wakeAgent` would send.
+ */
+export async function wakeCronJob(job: CronJob): Promise<void> {
+  // Same guard as `wakeAgent`: a tick can race with chat deletion.
+  if (!dbChats.getChat(job.chatId)) return;
+  const targetChatId = cronRunChatId(job);
+  let text = job.content;
+  let wakeGroupChatId: number | undefined;
+  if (job.employeeId === ASSISTANT_ID && targetChatId !== job.chatId) {
+    text = `${job.content}\n\n${cronJobGroupPrompt(job.chatId)}`;
+    wakeGroupChatId = job.chatId;
+  }
+  const state = getOrCreateState(job.employeeId, targetChatId, {
+    jobId: job.id,
+    jobChatId: job.chatId,
+  });
+  clearIdleTimer(state);
+  // The group the run is about: `imb_progress` defaults to it and the
+  // work-status board puts the run on that group's room.
+  if (wakeGroupChatId !== undefined) state.wakeGroupChatId = wakeGroupChatId;
+  enqueue(state, text);
 }
 
 /**
@@ -737,8 +815,27 @@ export function bind(
   employeeId: number,
   chatId: number,
   sender: Subscriber,
+  cronJobId?: string,
 ): void {
-  const state = getOrCreateState(employeeId, chatId);
+  let state: QueueState;
+  if (cronJobId !== undefined) {
+    const job = dbCron.getJob(cronJobId);
+    // A view of a job that is gone (or does not match the session identity it
+    // names) binds nothing: no events will ever arrive for it.
+    if (
+      !job ||
+      job.employeeId !== employeeId ||
+      cronRunChatId(job) !== chatId
+    ) {
+      return;
+    }
+    state = getOrCreateState(employeeId, chatId, {
+      jobId: job.id,
+      jobChatId: job.chatId,
+    });
+  } else {
+    state = getOrCreateState(employeeId, chatId);
+  }
   clearIdleTimer(state);
   sendLiveSeed(state, sender);
   if (state.boundSenders.has(sender)) return;
@@ -746,7 +843,7 @@ export function bind(
   // `onClose` fires once; the returned disposer is unused on purpose (the
   // registration is as short-lived as the subscriber).
   sender.onClose(() => {
-    unbind(employeeId, chatId, sender);
+    unbind(employeeId, chatId, sender, cronJobId);
   });
 }
 
@@ -769,10 +866,16 @@ function sendLiveSeed(state: QueueState, sender: Subscriber): void {
       partial.content,
       partial.pendingToolCalls,
     );
-    sendEventTo(new Set([sender]), state.employeeId, state.chatId, {
-      type: "live_seed",
-      blocks,
-    });
+    sendEventTo(
+      new Set([sender]),
+      state.employeeId,
+      state.chatId,
+      {
+        type: "live_seed",
+        blocks,
+      },
+      state.cronJobId,
+    );
   } catch (err) {
     console.error(
       `[session-queue] failed to build the live seed for ${state.employeeId} in chat ${state.chatId}:`,
@@ -786,8 +889,9 @@ export function unbind(
   employeeId: number,
   chatId: number,
   sender: Subscriber,
+  cronJobId?: string,
 ): void {
-  const key = keyFor(employeeId, chatId);
+  const key = keyFor(employeeId, chatId, cronJobId);
   const state = states.get(key);
   if (!state) return;
   state.boundSenders.delete(sender);
@@ -799,9 +903,19 @@ export function unbind(
   }
 }
 
-/** Dispose every session for one chat (chat deleted). */
+/**
+ * Dispose every session that belongs to one chat (chat deleted): the
+ * conversation sessions keyed by it and the cron jobs' own run sessions.
+ */
 export async function disposeForChat(chatId: number): Promise<void> {
-  await disposeMatching((state) => state.chatId === chatId);
+  await disposeMatching(
+    (state) => state.chatId === chatId || state.cronJobChatId === chatId,
+  );
+}
+
+/** Dispose the run session(s) of one cron job (job deleted). */
+export async function disposeCronJob(jobId: string): Promise<void> {
+  await disposeMatching((state) => state.cronJobId === jobId);
 }
 
 /**
@@ -816,6 +930,10 @@ export async function disposeForChat(chatId: number): Promise<void> {
  *   from its root-chat session — see `wakeAgent`), so it must be resolved via
  *   `getRootChatId`. Aborting that root session also stops whatever else the
  *   assistant is orchestrating from the same root chat; that is intended.
+ *
+ * Cron jobs' own run sessions are never targets: halting a chat stops what the
+ * conversation sessions are doing, while a scheduled job keeps its own schedule
+ * (it can still be stopped by deleting/disabling the job).
  *
  * For each target the pending app-level queue is dropped first (so `drain()`
  * cannot immediately start the next turn once the abort resolves) and, while
@@ -833,7 +951,8 @@ export async function interruptChat(chatId: number): Promise<number> {
   // the assistant's root session twice.
   const targets = new Map<string, QueueState>();
   for (const state of states.values()) {
-    if (!state.disposed && state.chatId === chatId) {
+    if (state.disposed || state.cronJobId !== undefined) continue;
+    if (state.chatId === chatId) {
       targets.set(keyFor(state.employeeId, state.chatId), state);
     }
   }
@@ -934,8 +1053,9 @@ export async function interruptChat(chatId: number): Promise<number> {
 export async function interruptTurn(
   employeeId: number,
   chatId: number,
+  cronJobId?: string,
 ): Promise<boolean> {
-  const state = states.get(keyFor(employeeId, chatId));
+  const state = states.get(keyFor(employeeId, chatId, cronJobId));
   if (!state || state.disposed) return false;
   return runExclusive(state, () =>
     interruptSession(state, { dropQueue: false }),
@@ -1188,6 +1308,12 @@ async function drain(state: QueueState): Promise<void> {
         else recordDirectChatReply(state);
       } catch (err) {
         emitError(state, err);
+      } finally {
+        // A cron job's run session lives for exactly one tick: the next tick
+        // builds a new Pi session from a freshly reset file (clean context, see
+        // `cron-session.ts`). The queue state stays — it serializes the job's
+        // own ticks.
+        if (state.cronJobId !== undefined) await disposeSessionOf(state);
       }
     }
   } finally {
@@ -1214,10 +1340,12 @@ async function ensureSession(state: QueueState): Promise<void> {
   if (state.disposed) {
     throw new Error("Agent session state has been disposed.");
   }
-  // Persist the (employee, chat) session file before building the Pi session,
-  // so even a root chat (assistant ↔ user) resumes from disk instead of
-  // starting in-memory. Idempotent: a recorded row is a no-op.
-  await ensureSessionFile(state.employeeId, state.chatId);
+  // A conversation session gets its persistent (employee, chat) file before the
+  // Pi session is built. A cron run resets its own job file inside the wrapper
+  // (`cron-session.ts`) and never touches the conversation's file.
+  if (state.cronJobId === undefined) {
+    await ensureSessionFile(state.employeeId, state.chatId);
+  }
   if (!state.session) {
     // Lazy import avoids a module-load cycle (session.ts imports builtin-tools,
     // which imports this module).
@@ -1225,7 +1353,13 @@ async function ensureSession(state: QueueState): Promise<void> {
     const env = getAgentEnvironment();
     state.session = new AgentSession(
       env,
-      { employeeId: state.employeeId, chatId: state.chatId },
+      {
+        employeeId: state.employeeId,
+        chatId: state.chatId,
+        ...(state.cronJobId !== undefined
+          ? { cronJobId: state.cronJobId }
+          : {}),
+      },
       (event) => forwardEvent(state, event),
     );
   }
@@ -1239,13 +1373,20 @@ async function disposeMatching(
   await Promise.all(matching.map((state) => disposeState(state, true)));
 }
 
-function getOrCreateState(employeeId: number, chatId: number): QueueState {
-  const key = keyFor(employeeId, chatId);
+function getOrCreateState(
+  employeeId: number,
+  chatId: number,
+  cron?: { jobId: string; jobChatId: number },
+): QueueState {
+  const key = keyFor(employeeId, chatId, cron?.jobId);
   let state = states.get(key);
   if (!state) {
     state = {
       employeeId,
       chatId,
+      ...(cron !== undefined
+        ? { cronJobId: cron.jobId, cronJobChatId: cron.jobChatId }
+        : {}),
       busy: false,
       queue: [],
       boundSenders: new Set(),
@@ -1265,8 +1406,14 @@ function getOrCreateState(employeeId: number, chatId: number): QueueState {
   return state;
 }
 
-function keyFor(employeeId: number, chatId: number): string {
-  return `${employeeId}/${chatId}`;
+function keyFor(
+  employeeId: number,
+  chatId: number,
+  cronJobId?: string,
+): string {
+  return cronJobId === undefined
+    ? `${employeeId}/${chatId}`
+    : `${employeeId}/${chatId}#cron:${cronJobId}`;
 }
 
 function clearIdleTimer(state: QueueState): void {
@@ -1417,7 +1564,13 @@ function forwardEvent(state: QueueState, event: AgentSessionEvent): void {
   noteProgress(state, event);
   const dto = toStreamEvent(event);
   if (dto) {
-    sendEventTo(state.boundSenders, state.employeeId, state.chatId, dto);
+    sendEventTo(
+      state.boundSenders,
+      state.employeeId,
+      state.chatId,
+      dto,
+      state.cronJobId,
+    );
   }
 }
 
@@ -1510,6 +1663,7 @@ function emitError(state: QueueState, err: unknown): void {
     state.employeeId,
     state.chatId,
     errorEvent(err),
+    state.cronJobId,
   );
   // A thrown run is a failure too (no model configured, prepare/auth errors, …):
   // it gets the same durable record and assistant wake as an error-stopped run.

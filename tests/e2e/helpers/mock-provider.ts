@@ -29,6 +29,12 @@ export interface MockModelOptions {
   /** Chunks streamed per completion. `tokens × delayMs` is the run's length. */
   tokens?: number;
   delayMs?: number;
+  /**
+   * Emit a final usage chunk (the request asks for
+   * `stream_options.include_usage`), so the assistant message carries real
+   * token counters and the spend report has something to sum.
+   */
+  emitUsage?: boolean;
 }
 
 interface RunningServer {
@@ -89,11 +95,30 @@ function startServer(options: MockModelOptions): Promise<RunningServer> {
         if (sent >= tokens) {
           clearInterval(timer);
           response.write(chunk({}, "stop"));
+          if (options.emitUsage === true) {
+            response.write(
+              `data: ${JSON.stringify({
+                id: "mock-1",
+                object: "chat.completion.chunk",
+                created: Math.floor(Date.now() / 1000),
+                model: "mock-model",
+                choices: [],
+                usage: {
+                  prompt_tokens: 100,
+                  completion_tokens: 20,
+                  total_tokens: 120,
+                },
+              })}\n\n`,
+            );
+          }
           response.write("data: [DONE]\n\n");
           response.end();
         }
       }, delayMs);
-      request.on("close", () => clearInterval(timer));
+      // `request`'s own close fires as soon as the request body is consumed
+      // (Node >= 16), which would stop the stream before the first token got
+      // out; the response's close is the one that means "client is gone".
+      response.on("close", () => clearInterval(timer));
     });
   });
 

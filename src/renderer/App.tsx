@@ -68,6 +68,7 @@ function ActiveModule(): React.JSX.Element {
           key={activeSessionKey}
           employeeId={target.employeeId}
           chatId={target.chatId}
+          cronJobId={target.cronJobId}
         />
       );
     }

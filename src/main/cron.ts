@@ -5,7 +5,8 @@ import type {
   ParsedCronJobId,
 } from "@shared/types";
 import { Cron } from "croner";
-import { wakeAgent } from "./agent/session-queue";
+import { removeCronSessionFile } from "./agent/cron-session";
+import { disposeCronJob, wakeCronJob } from "./agent/session-queue";
 import * as dbCron from "./db/cron";
 
 /**
@@ -15,6 +16,9 @@ import * as dbCron from "./db/cron";
  * persisted jobs plus set/remove operations. Jobs only run while the Electron
  * app is alive — this is NOT an OS-level background schedule (documented
  * limitation).
+ *
+ * Each trigger runs in the job's own run session, not in the `(employee, chat)`
+ * conversation session (see `agent/cron-session.ts`).
  */
 
 const jobs = new Map<string, Cron>();
@@ -43,10 +47,17 @@ export function setJob(input: CronJobInput): CronJob {
   return job;
 }
 
-/** Delete a job (DB + Cron handle). Returns false when the job does not exist. */
-export function removeJob(id: string): boolean {
+/**
+ * Delete a job (DB + Cron handle + its own run session and file). Returns
+ * false when the job does not exist.
+ */
+export async function removeJob(id: string): Promise<boolean> {
   stopJob(id);
-  return dbCron.deleteJob(id);
+  const removed = dbCron.deleteJob(id);
+  if (!removed) return false;
+  await disposeCronJob(id);
+  await removeCronSessionFile(id);
+  return true;
 }
 
 /**
@@ -86,40 +97,58 @@ export function updateJob(
 
 /**
  * Fire a job immediately (manual "Run now"), bypassing its schedule. Uses the
- * same wake path as a real tick, so the content is queued onto the
- * `(employee, chat)` session. Deliberately does NOT touch `last_run_at` /
+ * same wake path as a real tick, so the content is queued onto the job's own
+ * run session. Deliberately does NOT touch `last_run_at` /
  * `next_run_at`, and is allowed whether the job is enabled or disabled.
  * Returns `false` when the job no longer exists.
  */
 export async function runNow(id: string): Promise<boolean> {
   const job = dbCron.getJob(id);
   if (!job) return false;
-  await wakeAgent(job.employeeId, job.chatId, job.content);
+  await wakeCronJob(job);
   return true;
 }
 
 /**
- * Stop every live Cron handle whose job belongs to one of the given chats.
+ * Tear down every cron job of the given chats **before those chats are
+ * deleted**: stop the live timers, dispose the jobs' own run sessions and
+ * remove their session files.
  *
- * The `cron_jobs.chat_id` FK cascade removes the rows when the chats are
- * deleted, but it does NOT touch these in-process handles. Call this BEFORE
- * deleting the chats so no job fires into a chat that is being torn down.
- * Scans the in-memory registry, so it is independent of whether the DB rows
- * still exist. Returns the number of handles stopped.
+ * The `cron_jobs.chat_id` FK cascade removes the rows but touches neither the
+ * in-process handles nor the files. Must run while the rows still exist (the
+ * job list — and with it the session file paths — is read from them).
  */
-export function stopJobsForChats(chatIds: number[]): number {
+export async function disposeJobsForChats(chatIds: number[]): Promise<void> {
   const targets = new Set(chatIds);
-  if (targets.size === 0) return 0;
-  return stopJobsMatching((parsed) => targets.has(parsed.chatId));
+  if (targets.size === 0) return;
+  stopJobsMatching((parsed) => targets.has(parsed.chatId));
+  await disposeJobSessions(dbCron.listByChats(chatIds).map((job) => job.id));
 }
 
 /**
- * Stop every live Cron handle owned by an employee. Used when an employee row
- * is hard-deleted (the `cron_jobs.employee_id` FK cascade removes the rows but
- * leaves the live handles running). Returns the number stopped.
+ * Stop every live Cron handle owned by an employee (rows are cascaded by the
+ * employee delete). Returns the number stopped.
  */
 export function stopJobsForEmployee(employeeId: number): number {
   return stopJobsMatching((parsed) => parsed.employeeId === employeeId);
+}
+
+/**
+ * Remove the run sessions and session files of jobs that are being deleted.
+ *
+ * The job ids must be captured before the delete: after the FK cascade removed
+ * the rows nothing would name their files anymore (the paths are derived from
+ * the job id). Best-effort, like the rest of the delete paths.
+ */
+export async function disposeJobSessions(
+  jobIds: readonly string[],
+): Promise<void> {
+  await Promise.all(
+    jobIds.map(async (jobId) => {
+      await disposeCronJob(jobId);
+      await removeCronSessionFile(jobId);
+    }),
+  );
 }
 
 /** Stop and forget every live handle matching the predicate (best-effort). */
@@ -165,10 +194,9 @@ function registerJob(job: CronJob): void {
         err instanceof Error ? err.message : err,
       );
     }
-    // Serialized via the session queue. The agent posts its own output via
-    // `imb_send_message` (no reply is auto-persisted). `wakeAgent` redirects
-    // the assistant (id 0) from a task group chat to its root-chat session.
-    void wakeAgent(job.employeeId, job.chatId, job.content);
+    // Serialized via the job's own run session. The agent posts its own output
+    // via `imb_send_message` (no reply is auto-persisted).
+    void wakeCronJob(job);
   });
   // Keep the stored `next_run_at` fresh (valuable after an app restart when
   // the persisted value may be stale).

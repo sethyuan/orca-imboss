@@ -1095,7 +1095,11 @@ function sendMessageTool(env: AgentEnvironment): AnyPiTool {
  * The link may be omitted: `resolveProgressGroup` then takes the group whose wake
  * started this run, which is the group the turn is about (see `progress-group.ts`).
  */
-function progressTool(env: AgentEnvironment, callingChatId: number): AnyPiTool {
+function progressTool(
+  env: AgentEnvironment,
+  callingChatId: number,
+  cronJobId: string | undefined,
+): AnyPiTool {
   return {
     name: "imb_progress",
     label: "Post progress",
@@ -1146,7 +1150,7 @@ function progressTool(env: AgentEnvironment, callingChatId: number): AnyPiTool {
       };
       const resolved = resolveProgressGroup(
         input.groupChatId,
-        readWakeGroup(ASSISTANT_ID, callingChatId),
+        readWakeGroup(ASSISTANT_ID, callingChatId, cronJobId),
       );
       if ("error" in resolved) throw new Error(resolved.error);
       const groupChatId = resolved.groupChatId;
@@ -1652,7 +1656,8 @@ function setCronjobTool(employeeId: number): AnyPiTool {
     label: "Set cron job",
     description:
       "Create or update a scheduled task. The id is a composite `chatId/employeeId/jobId`. " +
-      "On each trigger the content is delivered to the (employee, chat) agent session; " +
+      "On each trigger the content is delivered to a fresh, job-private agent session of " +
+      "the chat (it does not share context with the chat's other sessions); " +
       "the agent must post its result with `imb_send_message`.",
     promptSnippet: "schedule a task",
     parameters: Type.Object({
@@ -1712,7 +1717,7 @@ function removeCronjobTool(employeeId: number): AnyPiTool {
           throw new Error("An employee can only remove their own cron job.");
         }
       }
-      return toolResult({ removed: cron.removeJob(input.id) });
+      return toolResult({ removed: await cron.removeJob(input.id) });
     },
   };
 }
@@ -1829,6 +1834,7 @@ function askTool(
   env: AgentEnvironment,
   callingChatId: number,
   callerEmployeeId: number,
+  cronJobId: string | undefined,
 ): AnyPiTool {
   const isAssistant = callerEmployeeId === ASSISTANT_ID;
   return {
@@ -1915,7 +1921,11 @@ function askTool(
         attachmentTotal?: number;
         alert?: string | null;
       };
-      const wakeGroup = readWakeGroup(callerEmployeeId, callingChatId);
+      const wakeGroup = readWakeGroup(
+        callerEmployeeId,
+        callingChatId,
+        cronJobId,
+      );
       const postedInto = dbChats.getChat(input.chatId);
       // An employee asks from inside its own direct chat: the card belongs to the
       // conversation it is being asked in (that is where the boss reads and
@@ -2462,8 +2472,8 @@ export function createTeamToolDefinitions(
     tools.push(toolsetTool());
     // Progress cards are assistant-only: the tool hardcodes the sender to the
     // assistant and participants have no way to post one (they lack `steps`).
-    tools.push(progressTool(env, chatId));
-    tools.push(askTool(env, chatId, employeeId));
+    tools.push(progressTool(env, chatId, options.cronJobId));
+    tools.push(askTool(env, chatId, employeeId, options.cronJobId));
     // Status + intervention are assistant-only orchestration tools: they are how
     // the assistant sees what an employee is doing right now and aborts its
     // current turn to redirect it. Employees must never get them — this
@@ -2500,7 +2510,7 @@ export function createTeamToolDefinitions(
       options.directChat === true &&
       dbChats.getChat(chatId)?.directEmployeeId === employeeId
     ) {
-      tools.push(askTool(env, chatId, employeeId));
+      tools.push(askTool(env, chatId, employeeId, options.cronJobId));
     }
   }
   tools.push(sendMessageTool(env));

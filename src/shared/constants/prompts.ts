@@ -13,6 +13,15 @@ export function readChatPrompt(chatId: number): string {
 }
 
 /**
+ * Appended to the content of a cron job that belongs to a task group but runs in
+ * the assistant's root-chat session: the job content alone never says which
+ * group the job is about, so the wake would be lost to the model.
+ */
+export function cronJobGroupPrompt(chatId: number): string {
+  return `This cron job belongs to task group chat ${chatId}: read that chat with \`imb_read_chat\` (chatId ${chatId}) and report its progress with \`imb_progress\` (\`groupChatId\` ${chatId}).`;
+}
+
+/**
  * The built-in assistant's hardcoded base system prompt. This REPLACES the
  * Pi SDK default base prompt for the assistant (id 0); the editable employee
  * `systemPrompt` is appended below it. Regular employees also go fully custom

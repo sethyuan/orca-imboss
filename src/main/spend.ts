@@ -14,7 +14,9 @@ import { SPEND_EMPLOYEE_RECENT_CHATS } from "@shared/constants/spend";
 import { matchesTagFilter } from "@shared/constants/tags";
 import type { FileEntry } from "@earendil-works/pi-coding-agent";
 import { readFile, stat } from "fs/promises";
+import { listCronSessionFiles } from "./agent/cron-session";
 import { loadPiSdk } from "./agent/pi-sdk";
+import * as dbCron from "./db/cron";
 import { listEmployeeIdentities } from "./db/employees";
 import { getDB } from "./db/index";
 import { tagsForChats } from "./db/tags";
@@ -51,6 +53,12 @@ interface SpendRecord {
    * session written before Pi 1.5.0 — contribute nothing here.
    */
   costFromProvider: number;
+  /**
+   * Provider calls folded into this record. 1 for a real call; a cron job's
+   * merged cost ledger (`cron-session.ts`, `kind: "cron_carry"`) is many calls
+   * in one entry and carries its count in the entry's own `calls` field.
+   */
+  calls: number;
 }
 
 /** Token + cost payload read off a `Usage` object. */
@@ -109,6 +117,16 @@ export async function buildSpendReport(
   const rows = getDB()
     .prepare("SELECT employee_id, chat_id, session FROM sessions")
     .all() as SessionRow[];
+  // Cron jobs run in their own sessions (`agent/cron-session.ts`); those files
+  // have no `sessions` row (one per (employee, chat)), so they are resolved
+  // from the job rows and attributed to the job's employee and chat.
+  const cronRows: SessionRow[] = listCronSessionFiles(dbCron.listAll()).map(
+    (file) => ({
+      employee_id: file.employeeId,
+      chat_id: file.chatId,
+      session: file.session,
+    }),
+  );
   const identities = new Map(
     listEmployeeIdentities().map((identity) => [identity.id, identity]),
   );
@@ -140,10 +158,14 @@ export async function buildSpendReport(
     ),
   );
 
-  const parsed = await mapLimit(rows, READ_CONCURRENCY, async (row) => ({
-    row,
-    records: await recordsForSession(row.session),
-  }));
+  const parsed = await mapLimit(
+    [...rows, ...cronRows],
+    READ_CONCURRENCY,
+    async (row) => ({
+      row,
+      records: await recordsForSession(row.session),
+    }),
+  );
 
   // "today" plots hourly buckets; week/month plot daily buckets.
   const trendKey = range === "today" ? hourKey : localDay;
@@ -477,7 +499,7 @@ function addCounters(totals: SpendTotals, counters: SpendCounters): void {
   totals.totalTokens += counters.totalTokens;
   totals.cost += counters.cost;
   totals.costFromProvider += counters.costFromProvider;
-  totals.calls += 1;
+  totals.calls += counters.calls;
 }
 
 /** Read + cache one session file's usage records (never throws). */
@@ -510,7 +532,14 @@ async function recordsForSession(sessionPath: string): Promise<SpendRecord[]> {
   }
 }
 
-/** Flatten every usage-carrying entry of one session, in append order. */
+/**
+ * Flatten every usage-carrying entry of one session, in append order.
+ *
+ * A `usage` entry written by the app for a cron job's carried ledger
+ * (`kind: "cron_carry"`) folds many calls into one entry: its own `calls` and
+ * `costFromProvider` fields carry the summed counts the standard `Usage` shape
+ * cannot express (`totalFromProvider` is one boolean).
+ */
 function parseSpendRecords(entries: FileEntry[]): SpendRecord[] {
   const records: SpendRecord[] = [];
   // Model in effect for entries that do not name one themselves.
@@ -547,11 +576,19 @@ function parseSpendRecords(entries: FileEntry[]): SpendRecord[] {
     if (entry.type === "usage") {
       const counters = readCounters(entry.usage);
       if (!counters) continue;
+      const ledger = readLedgerFields(entry);
+      if (ledger.costFromProvider !== undefined) {
+        ledger.costFromProvider = Math.min(
+          ledger.costFromProvider,
+          counters.cost,
+        );
+      }
       records.push({
         ts: entryTime(entry),
         provider: nonEmpty(entry.provider) ?? provider,
         model: nonEmpty(entry.model) ?? model,
         ...counters,
+        ...ledger,
       });
       continue;
     }
@@ -593,7 +630,37 @@ function readCounters(value: unknown): SpendCounters | null {
       totalTokens > 0 ? totalTokens : input + output + cacheRead + cacheWrite,
     cost,
     costFromProvider,
+    calls: 1,
   };
+}
+
+/**
+ * The summed call count / reported-cost fields of an app-written carried ledger
+ * entry (`cron-session.ts`). Absent on every Pi-written entry, and on the first
+ * generation of carried entries: both read as one call and the usage-derived
+ * reported cost. The reported cost is clamped to the record's own cost.
+ */
+function readLedgerFields(
+  entry: unknown,
+): Partial<Pick<SpendCounters, "calls" | "costFromProvider">> {
+  const out: Partial<Pick<SpendCounters, "calls" | "costFromProvider">> = {};
+  if (entry === null || typeof entry !== "object") return out;
+  const record = entry as { calls?: unknown; costFromProvider?: unknown };
+  if (
+    typeof record.calls === "number" &&
+    Number.isSafeInteger(record.calls) &&
+    record.calls > 0
+  ) {
+    out.calls = record.calls;
+  }
+  if (
+    typeof record.costFromProvider === "number" &&
+    Number.isFinite(record.costFromProvider) &&
+    record.costFromProvider >= 0
+  ) {
+    out.costFromProvider = record.costFromProvider;
+  }
+  return out;
 }
 
 function readCost(value: unknown): number {

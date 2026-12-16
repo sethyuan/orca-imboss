@@ -60,6 +60,17 @@ export function getJob(id: string): CronJob | null {
   return row ? toCronJob(row) : null;
 }
 
+/** Every job (enabled or not) owned by one of the given chats. */
+export function listByChats(chatIds: readonly number[]): CronJob[] {
+  const ids = chatIds.filter((id) => Number.isSafeInteger(id) && id > 0);
+  if (ids.length === 0) return [];
+  const placeholders = ids.map(() => "?").join(", ");
+  const rows = getDB()
+    .prepare(`SELECT * FROM cron_jobs WHERE chat_id IN (${placeholders})`)
+    .all(...ids) as CronJobRow[];
+  return rows.map(toCronJob);
+}
+
 /** A single job enriched with its chat's title (for mutation responses). */
 export function getJobInfo(id: string): CronJobInfo | null {
   const row = getDB()

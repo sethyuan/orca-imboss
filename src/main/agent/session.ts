@@ -43,6 +43,7 @@ import {
   materializeBuiltinSkills,
 } from "./builtin-skills";
 import { createTeamToolDefinitions } from "./builtin-tools";
+import { resetCronSessionFile } from "./cron-session";
 import { buildEmployeeSystemPrompt } from "./employee-prompt";
 import { INTERRUPT_MARKER } from "./interrupt-marker";
 import { toMcpServerEntries } from "./mcp";
@@ -109,6 +110,12 @@ interface SessionSpec {
    *  `AgentSession` is bound to a single `(employee, chat)` key for life), so
    *  adding it never causes extra rebuilds on its own. */
   chatId: number;
+  /**
+   * Cron job whose own run session this is; null for the conversation session
+   * of the `(employee, chat)` pair. Part of the hash so a warm wrapper can
+   * never be reused across the two.
+   */
+  cronJobId: string | null;
   /** Spawning chat for a group chat; null for root chats. Immutable after
    *  `createChat` (no update path touches `from_chat_id`). */
   fromChatId: number | null;
@@ -520,6 +527,7 @@ export class AgentSession {
       employeeId,
       isAssistant,
       chatId: this.context.chatId,
+      cronJobId: this.context.cronJobId ?? null,
       fromChatId: chat?.fromChatId ?? null,
       // Only the conversation's own employee answers there; the assistant never
       // runs in a direct chat (see `chat:send`).
@@ -576,6 +584,7 @@ export class AgentSession {
           // alongside any MCP server names.
           mcp: spec.mcpServerNames,
           directChat: spec.directChat,
+          ...(spec.cronJobId !== null ? { cronJobId: spec.cronJobId } : {}),
         })
       : [];
     const customTools: AnyPiTool[] = [...shellTools, ...teamTools];
@@ -601,26 +610,11 @@ export class AgentSession {
       ...customTools.map((tool) => tool.name),
     ];
 
-    // Resume the persistent per-(employee, chat) session when a row exists;
-    // otherwise start ephemeral. A stored-but-unreadable session file falls
-    // back to in-memory rather than failing the turn.
-    let sessionManager: SessionManager;
-    const sessionRecord = this.context
-      ? getSession(spec.employeeId, this.context.chatId)
-      : null;
-    if (sessionRecord) {
-      try {
-        sessionManager = pi.SessionManager.open(
-          sessionRecord.session,
-          getAgentSessionsDir(),
-          cwd,
-        );
-      } catch {
-        sessionManager = pi.SessionManager.inMemory(cwd);
-      }
-    } else {
-      sessionManager = pi.SessionManager.inMemory(cwd);
-    }
+    // The conversation session resumes the persistent per-(employee, chat)
+    // file; a cron run opens a freshly reset job file (see `cron-session.ts`).
+    // Either may fail (unreadable/unwritable file): the session then starts
+    // in-memory rather than failing the turn.
+    const sessionManager = await createSessionManager(pi, spec, cwd);
 
     // The SDK discovers the shared `~/.agents/skills` folder on its own and
     // loads it *before* `additionalSkillPaths` (where the built-in skills
@@ -744,6 +738,40 @@ export class AgentSession {
     });
 
     this._piSession = session;
+  }
+}
+
+/**
+ * The Pi session storage of one app session: the conversation's recorded file
+ * for the `(employee, chat)` pair, a freshly reset per-job file for a cron run
+ * (see `cron-session.ts`), in-memory when there is no usable file.
+ */
+async function createSessionManager(
+  pi: PiSdk,
+  spec: SessionSpec,
+  cwd: string,
+): Promise<SessionManager> {
+  if (spec.cronJobId !== null) {
+    try {
+      const path = await resetCronSessionFile({
+        jobId: spec.cronJobId,
+        cwd,
+      });
+      return pi.SessionManager.open(path, getAgentSessionsDir(), cwd);
+    } catch (err) {
+      console.error(
+        `[agent-session] failed to prepare the run session of cron job ${spec.cronJobId}; running in memory:`,
+        err instanceof Error ? err.message : err,
+      );
+      return pi.SessionManager.inMemory(cwd);
+    }
+  }
+  const record = getSession(spec.employeeId, spec.chatId);
+  if (!record) return pi.SessionManager.inMemory(cwd);
+  try {
+    return pi.SessionManager.open(record.session, getAgentSessionsDir(), cwd);
+  } catch {
+    return pi.SessionManager.inMemory(cwd);
   }
 }
 

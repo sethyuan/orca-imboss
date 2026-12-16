@@ -27,4 +27,10 @@ export interface TeamToolOptions {
    * `imb_ask` — asking the boss only makes sense with him right there.
    */
   directChat?: boolean;
+  /**
+   * Cron job whose own run session these tools belong to. Lets a tool that asks
+   * the queue about "the group that woke this run" find the job's own state
+   * instead of the conversation session's (see `readWakeGroup`).
+   */
+  cronJobId?: string;
 }
