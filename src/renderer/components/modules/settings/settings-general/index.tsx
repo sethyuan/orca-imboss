@@ -315,25 +315,6 @@ export function SettingsGeneral(): React.JSX.Element {
         </Field>
 
         <Field
-          label={t("Show/hide window shortcut")}
-          hint={t(
-            "A system-wide shortcut that hides the main window while the app keeps running, and brings it back from any state. Turn it off and use the tray icon instead.",
-          )}
-        >
-          <ShortcutInput
-            value={windowShortcut?.accelerator ?? null}
-            defaultAccelerator={windowShortcut?.defaultAccelerator ?? ""}
-            error={
-              windowShortcutError ??
-              (windowShortcut?.error
-                ? shortcutRejectMessage(windowShortcut.error)
-                : null)
-            }
-            onCommit={commitWindowShortcut}
-          />
-        </Field>
-
-        <Field
           label={t("Delete old conversations")}
           htmlFor="imb-old-chat-retention"
           hint={t(
@@ -351,6 +332,25 @@ export function SettingsGeneral(): React.JSX.Element {
               })),
             ]}
             onChange={changeRetention}
+          />
+        </Field>
+
+        <Field
+          label={t("Show/hide window shortcut")}
+          hint={t(
+            "A system-wide shortcut that hides the main window while the app keeps running, and brings it back from any state. Turn it off and use the tray icon instead.",
+          )}
+        >
+          <ShortcutInput
+            value={windowShortcut?.accelerator ?? null}
+            defaultAccelerator={windowShortcut?.defaultAccelerator ?? ""}
+            error={
+              windowShortcutError ??
+              (windowShortcut?.error
+                ? shortcutRejectMessage(windowShortcut.error)
+                : null)
+            }
+            onCommit={commitWindowShortcut}
           />
         </Field>
 
