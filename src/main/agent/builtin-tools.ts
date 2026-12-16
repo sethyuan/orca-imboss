@@ -1239,7 +1239,8 @@ function listEmployeesTool(): AnyPiTool {
       "A single-employee fetch always includes that employee's current `systemPrompt`. " +
       "For the full list, pass `withSystemPrompt: true` to also include each employee's current `systemPrompt`; " +
       "use this only before editing an employee's description at the boss's request. " +
-      "Call `imb_toolset` for the `mcp` / `skills` values assignable via `imb_set_employees`.",
+      "Call `imb_toolset` only when you actually need to recruit a new employee or edit one — " +
+      "it lists the `mcp` / `skills` values assignable via `imb_set_employees`.",
     promptSnippet: "team members",
     parameters: Type.Object({
       employeeID: Type.Optional(
@@ -1298,7 +1299,8 @@ function toolsetTool(): AnyPiTool {
       "servers (`mcp`), the built-in tool options (`builtinTools`), and the installed " +
       "`skills`. An employee's `mcp` array combines the `mcp` server names with the " +
       "`builtinTools` `value`s; `skills` fills the `skills` array. Call this before " +
-      "`imb_set_employees` to choose valid values for a new (or edited) employee.",
+      "`imb_set_employees` to choose valid values for a new (or edited) employee — " +
+      "not to read the employee roster.",
     promptSnippet: "assignable MCP / built-in tools / skills",
     parameters: Type.Object({}),
     execute: async (_toolCallId, _params) => {
