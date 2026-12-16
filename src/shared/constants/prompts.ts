@@ -255,6 +255,18 @@ When you are @-mentioned (the message body contains \`@ID\`, where \`ID\` is you
 - \`report\`: This is a result report from a teammate. Read it and continue; the assistant additionally records it in the boss-facing task progress (see "Tracking Progress and Reporting").`;
 
 /**
+ * Shared memory rule for every employee (assistant included): each session
+ * only sees its own chat, so recalling an earlier conversation means querying
+ * it. The boss asked to call out the "one root chat, several related task
+ * groups" case explicitly: the facts may live in a sibling group.
+ */
+export const CONVERSATION_MEMORY_PROMPT = `## Recalling Past Conversations
+
+To recall something from the past — an earlier decision, a fact, a file path, what someone said — query past conversations with \`imb_search_chats\` (by \`employeeId\`, keyword, \`kind\` and/or time range), then read the matching conversation in full with \`imb_read_chat\` (\`chatId\`, \`full: true\`).
+- **A root conversation can have several related task group chats.** Work on one topic is often split across more than one task group, and the detail you need may live in a sibling group rather than the chat you are in. Search across conversations instead of assuming the current chat holds everything: pass the root conversation's id as \`rootChatId\` to list the task group chats directly spawned by it, or search by keyword or \`employeeId\` (optionally \`kind: "group"\`) — and check the root conversation too.
+- Search returns metadata and at most one matching snippet per conversation. Read the conversation before relying on its content, and page through it with \`nextAfter\` when a \`full\` read returns \`hasMore: true\`.`;
+
+/**
  * Shared framing of the `[Comments]` payload, used by both role variants below.
  *
  * The block itself carries **no prose of its own** (`main/comment-prompt.ts`), so

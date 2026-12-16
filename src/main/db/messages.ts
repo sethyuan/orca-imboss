@@ -33,7 +33,7 @@ import {
   parseSteps,
   STEP_STATUSES,
 } from "./message-payload";
-import { escapeLike, toFtsPhrase } from "./text-search";
+import { escapeLike, excerpt, toFtsPhrase } from "./text-search";
 
 interface MessageRow {
   id: number;
@@ -244,34 +244,6 @@ export function findAnswerForAsk(askId: number): Message | null {
     if (legacy === null) legacy = toMessage(row);
   }
   return legacy;
-}
-
-/**
- * Distinct conversation ids referenced by a `chat` attachment on any
- * null-sender (user) message of a chat. Used by `imb_read_chat` to authorize a
- * `full` read: it is only allowed for a conversation the user attached to this
- * chat at some point in its history.
- */
-export function listAttachedChatIds(chatId: number): number[] {
-  const rows = getDB()
-    .prepare(
-      "SELECT attachments FROM messages WHERE chat_id = ? AND sender_employee_id IS NULL " +
-        "AND attachments IS NOT NULL",
-    )
-    .all(chatId) as { attachments: string | null }[];
-  const ids = new Set<number>();
-  for (const row of rows) {
-    for (const attachment of parseAttachments(row.attachments) ?? []) {
-      if (
-        attachment.kind === "chat" &&
-        typeof attachment.chatId === "number" &&
-        attachment.chatId > 0
-      ) {
-        ids.add(attachment.chatId);
-      }
-    }
-  }
-  return [...ids];
 }
 
 /**
@@ -1002,23 +974,4 @@ function validateAttachmentTotal(
     throw new Error("Attachment total is out of range.");
   }
   return total;
-}
-
-/**
- * Excerpt of `content` around the first (case-insensitive) match, with the
- * match wrapped in the markers the search UI highlights (`«`/`»`). Without a
- * match (the needle only appeared in a payload part that is not part of the
- * readable text) it degrades to a plain head of the text.
- */
-function excerpt(content: string, needle: string): string {
-  const lower = content.toLowerCase();
-  const at = lower.indexOf(needle.toLowerCase());
-  if (at < 0) {
-    return content.length > 80 ? `${content.slice(0, 80)}…` : content;
-  }
-  const start = Math.max(0, at - 24);
-  const end = Math.min(content.length, at + needle.length + 40);
-  const prefix = start > 0 ? "…" : "";
-  const suffix = end < content.length ? "…" : "";
-  return `${prefix}${content.slice(start, at)}«${content.slice(at, at + needle.length)}»${content.slice(at + needle.length, end)}${suffix}`;
 }

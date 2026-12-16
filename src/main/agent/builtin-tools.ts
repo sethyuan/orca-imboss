@@ -35,6 +35,13 @@ import { basename, extname, isAbsolute, resolve } from "path";
 import { Type } from "typebox";
 import * as cron from "../cron";
 import { getDB } from "../db";
+import {
+  CHAT_SEARCH_DEFAULT_LIMIT,
+  CHAT_SEARCH_MAX_KEYWORD_LENGTH,
+  CHAT_SEARCH_MAX_LIMIT,
+  searchChats,
+  type ChatSearchKind,
+} from "../db/chat-search";
 import * as dbChats from "../db/chats";
 import { parseCronJobId } from "../db/cron";
 import * as dbEmployees from "../db/employees";
@@ -79,10 +86,11 @@ import { listSkills } from "./skills";
  * orchestration tools (`imb_set_employees`, `imb_create_chat`,
  * `imb_add_participant`, `imb_list_employees`, `imb_toolset`,
  * `imb_progress`, `imb_ask`, `imb_get_employee_stat`, `imb_interrupt`) plus
- * `imb_send_message` and `imb_read_chat`; a participant gets
- * `imb_send_message` and `imb_read_chat`, plus `imb_ask` in its own **direct
- * chat** with the boss and `imb_set_cronjob` / `imb_remove_cronjob` /
- * `imb_generate_image` when the employee opted in via their "Linked MCP" list.
+ * `imb_send_message`, `imb_read_chat` and `imb_search_chats`; a participant
+ * gets `imb_send_message`, `imb_read_chat` and `imb_search_chats`, plus
+ * `imb_ask` in its own **direct chat** with the boss and `imb_set_cronjob` /
+ * `imb_remove_cronjob` / `imb_generate_image` when the employee opted in via
+ * their "Linked MCP" list.
  * The assistant gets those three tools unconditionally: its `mcp` list is
  * immutable, so it can never be gated the way employees are.
  * `imb_progress`, `imb_get_employee_stat` and `imb_interrupt` are
@@ -1168,32 +1176,35 @@ function progressTool(env: AgentEnvironment, callingChatId: number): AnyPiTool {
 }
 
 /**
- * Safety cap for a `full` (whole-conversation) `imb_read_chat` read. A real
- * conversation read is uncursored, so the cap only guards against a
- * pathologically long chat; when it is hit the model is told via `hasMore`.
+ * Page cap for a `full` (whole-conversation) `imb_read_chat` read. The result
+ * goes straight into the model's context, so one call must stay within a
+ * context-safe payload: kept equal to the incremental read's 100-message page
+ * (a 1000-message page could easily exceed the context window once messages
+ * are long). Longer chats page through with `hasMore`/`nextAfter`.
  */
-const MAX_FULL_CHAT_MESSAGES = 1000;
+const MAX_FULL_CHAT_MESSAGES = 100;
 
 /**
  * `imb_read_chat` — advance the calling agent's cursor and return new messages,
- * or (`full: true`) read one whole attached conversation without touching it.
+ * or (`full: true`) read one whole conversation without touching the cursor.
  */
-function readChatTool(employeeId: number, callingChatId: number): AnyPiTool {
+function readChatTool(employeeId: number): AnyPiTool {
   return {
     name: "imb_read_chat",
     label: "Read chat",
     description:
       "Read the latest messages in a chat (after your read cursor) and advance that cursor. " +
-      "For a conversation attached to this chat, pass `full: true` to read its entire history; a " +
-      "`full` read ignores and does not advance your read cursor. When a `full` read returns " +
-      "`hasMore: true`, repeat the call with `after: <nextAfter>` to continue where it stopped.",
+      "Pass `full: true` to read any existing conversation's entire history (for example one found " +
+      "with `imb_search_chats`, or one attached to this chat); a `full` read ignores and does not " +
+      "advance your read cursor. A `full` read returns at most 100 messages per call; when it " +
+      "returns `hasMore: true`, repeat the call with `after: <nextAfter>` to continue where it stopped.",
     promptSnippet: "consume new messages",
     parameters: Type.Object({
       chatId: Type.Integer({ minimum: 1 }),
       full: Type.Optional(
         Type.Boolean({
           description:
-            "Read the chat's entire history, ignoring your read cursor. Only allowed for a conversation attached to this chat; the cursor is not advanced.",
+            "Read the chat's entire history, ignoring your read cursor. Allowed for any existing conversation; the cursor is not advanced. At most 100 messages per call (page with `after: <nextAfter>`).",
         }),
       ),
       after: Type.Optional(
@@ -1218,15 +1229,10 @@ function readChatTool(employeeId: number, callingChatId: number): AnyPiTool {
       }
 
       if (input.full === true) {
-        // `full` is a convenience for a conversation the boss attached to this
-        // chat at some point — never a way to slurp any chat's whole history.
-        // Authorize against the chat attachments of the chat's user messages.
-        const attachedIds = dbMessages.listAttachedChatIds(callingChatId);
-        if (!attachedIds.includes(input.chatId)) {
-          throw new Error(
-            "full reads are only allowed for a conversation attached to this chat.",
-          );
-        }
+        // `full` reads are open to every existing conversation (the assistant /
+        // employees use them to read past conversations found via
+        // `imb_search_chats`, besides attached ones). It stays side-effect
+        // free: no read cursor is touched and the result is paged.
         const { messages, hasMore, nextAfter } = listWholeChat(
           input.chatId,
           input.after ?? 0,
@@ -1297,6 +1303,252 @@ function listWholeChat(
     messages,
     hasMore,
     nextAfter: hasMore ? messages[messages.length - 1].id : null,
+  };
+}
+
+/**
+ * Parse an `imb_search_chats` time bound: ISO 8601 date/time or UNIX seconds.
+ * A date-only `to` covers its whole local day (inclusive), mirroring how a
+ * human says "up to that day".
+ */
+function parseTimeBound(
+  value: unknown,
+  label: "from" | "to",
+): number | undefined {
+  const invalid = (): Error =>
+    new Error(
+      `Invalid \`${label}\`: pass an ISO 8601 date/time (e.g. "2025-12-01" or "2025-12-01T09:00:00Z") or UNIX seconds.`,
+    );
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value < 0) throw invalid();
+    return Math.floor(value);
+  }
+  if (typeof value !== "string") throw invalid();
+  const text = value.trim();
+  if (text.length === 0) return undefined;
+  if (/^\d{9,}$/.test(text)) {
+    const numeric = Number(text);
+    if (!Number.isSafeInteger(numeric)) throw invalid();
+    return numeric;
+  }
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (dateOnly) {
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const date = new Date(year, month - 1, day);
+    if (
+      date.getFullYear() !== year ||
+      date.getMonth() !== month - 1 ||
+      date.getDate() !== day
+    ) {
+      throw invalid();
+    }
+    date.setHours(
+      label === "to" ? 23 : 0,
+      label === "to" ? 59 : 0,
+      label === "to" ? 59 : 0,
+      label === "to" ? 999 : 0,
+    );
+    return Math.floor(date.getTime() / 1000);
+  }
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) throw invalid();
+  return Math.floor(ms / 1000);
+}
+
+/**
+ * `imb_search_chats` — find past conversations (root chats, task groups and
+ * employee direct chats) by participant, keyword and time range. Available to
+ * every employee and the assistant; read a hit in full with `imb_read_chat`
+ * (`full: true`).
+ */
+function searchChatsTool(): AnyPiTool {
+  return {
+    name: "imb_search_chats",
+    label: "Search chats",
+    description:
+      "Search past conversations (root chats, task groups and employee direct chats) by participant, " +
+      "keyword and time range. Returns matching conversations newest-active first with their `chatId`, " +
+      "kind, participants and metadata, plus one matching message `snippet` when `keyword` hits message " +
+      "content. Read a conversation found here in full with `imb_read_chat` (`chatId`, `full: true`). " +
+      "`employeeId` limits results to conversations that employee takes part in (or owns as their direct " +
+      "chat); `0` is the built-in assistant; omit for every conversation. `keyword` matches the title or " +
+      "any message content. `from`/`to` are ISO 8601 dates/times or UNIX seconds: a conversation must " +
+      "have a message inside the range, and a content match must fall inside it. `kind` narrows to `chat` " +
+      "(root), `group` (task group) or `direct` (employee direct chat). `rootChatId` returns only the task " +
+      "group chats directly spawned by that root conversation (`fromChatId` equals it; one level only — " +
+      "the root itself and any deeper descendants are not returned); it must be a root conversation's id " +
+      "and only combines with `kind` omitted, `all` or `group`. Page with `offset`; the result includes " +
+      "the server's current time as `now`.",
+    promptSnippet: "search past conversations",
+    parameters: Type.Object({
+      employeeId: Type.Optional(
+        Type.Integer({
+          minimum: 0,
+          description:
+            "Only return conversations this employee takes part in (a participant, or the owner of their direct chat). `0` is the built-in assistant. Omit for every conversation.",
+        }),
+      ),
+      rootChatId: Type.Optional(
+        Type.Integer({
+          minimum: 1,
+          description:
+            "Only return the task group chats directly spawned by this root conversation (`fromChatId` = this id; the root itself and any deeper descendants are not returned). Must be a root conversation's id; only combines with `kind` omitted, `all` or `group`.",
+        }),
+      ),
+      keyword: Type.Optional(
+        Type.String({
+          maxLength: CHAT_SEARCH_MAX_KEYWORD_LENGTH,
+          description:
+            "Keyword that must appear in the chat title or in any message content (case-insensitive phrase/substring).",
+        }),
+      ),
+      kind: Type.Optional(
+        Type.Union(
+          [
+            Type.Literal("all"),
+            Type.Literal("chat"),
+            Type.Literal("group"),
+            Type.Literal("direct"),
+          ],
+          {
+            description:
+              "Conversation kind: `all` (default), `chat` (root chats), `group` (task groups) or `direct` (employee direct chats). With `rootChatId`, only omitted, `all` or `group` is valid.",
+          },
+        ),
+      ),
+      from: Type.Optional(
+        Type.Union(
+          [Type.String({ maxLength: 64 }), Type.Integer({ minimum: 0 })],
+          {
+            description:
+              "Start of the time range (inclusive): an ISO 8601 date/time or UNIX seconds. A date-only value starts at local midnight.",
+          },
+        ),
+      ),
+      to: Type.Optional(
+        Type.Union(
+          [Type.String({ maxLength: 64 }), Type.Integer({ minimum: 0 })],
+          {
+            description:
+              "End of the time range (inclusive): an ISO 8601 date/time or UNIX seconds. A date-only value covers that whole local day.",
+          },
+        ),
+      ),
+      limit: Type.Optional(
+        Type.Integer({
+          minimum: 1,
+          maximum: CHAT_SEARCH_MAX_LIMIT,
+          description: `Results per page (default ${CHAT_SEARCH_DEFAULT_LIMIT}, max ${CHAT_SEARCH_MAX_LIMIT}).`,
+        }),
+      ),
+      offset: Type.Optional(
+        Type.Integer({
+          minimum: 0,
+          description: "Skip this many results (for paging with `hasMore`).",
+        }),
+      ),
+    }),
+    execute: async (_toolCallId, params) => {
+      const input = params as {
+        employeeId?: number;
+        rootChatId?: number;
+        keyword?: string;
+        kind?: ChatSearchKind;
+        from?: string | number;
+        to?: string | number;
+        limit?: number;
+        offset?: number;
+      };
+      if (
+        input.employeeId !== undefined &&
+        (!Number.isSafeInteger(input.employeeId) || input.employeeId < 0)
+      ) {
+        throw new Error(
+          "Invalid `employeeId`: pass a non-negative employee id (0 is the assistant).",
+        );
+      }
+      const rootChatId = input.rootChatId;
+      if (
+        rootChatId !== undefined &&
+        (!Number.isSafeInteger(rootChatId) || rootChatId < 1)
+      ) {
+        throw new Error("Invalid `rootChatId`: pass a root conversation id.");
+      }
+      if (input.keyword !== undefined && typeof input.keyword !== "string") {
+        throw new Error("Invalid `keyword`: pass a string.");
+      }
+      if (
+        input.kind !== undefined &&
+        input.kind !== "all" &&
+        input.kind !== "chat" &&
+        input.kind !== "group" &&
+        input.kind !== "direct"
+      ) {
+        throw new Error(
+          'Invalid `kind`: pass "all", "chat", "group" or "direct".',
+        );
+      }
+      if (rootChatId !== undefined) {
+        const rootChat = dbChats.getChat(rootChatId);
+        if (rootChat === null) {
+          throw new Error(`Chat ${rootChatId} does not exist.`);
+        }
+        if (rootChat.fromChatId !== null) {
+          throw new Error(
+            `Chat ${rootChatId} is a task group, not a root conversation; pass its root conversation id (${dbChats.getRootChatId(rootChatId)}).`,
+          );
+        }
+        if (input.kind === "chat" || input.kind === "direct") {
+          throw new Error(
+            'Invalid `kind`: with `rootChatId` only task groups can match — omit `kind` or pass "group".',
+          );
+        }
+      }
+      const limit = input.limit ?? CHAT_SEARCH_DEFAULT_LIMIT;
+      if (
+        !Number.isSafeInteger(limit) ||
+        limit < 1 ||
+        limit > CHAT_SEARCH_MAX_LIMIT
+      ) {
+        throw new Error(
+          `Invalid \`limit\`: pass an integer from 1 to ${CHAT_SEARCH_MAX_LIMIT}.`,
+        );
+      }
+      const offset = input.offset ?? 0;
+      if (!Number.isSafeInteger(offset) || offset < 0) {
+        throw new Error("Invalid `offset`: pass a non-negative integer.");
+      }
+      const from = parseTimeBound(input.from, "from");
+      const to = parseTimeBound(input.to, "to");
+      if (from !== undefined && to !== undefined && from > to) {
+        throw new Error("Invalid time range: `from` must not be after `to`.");
+      }
+      const result = searchChats({
+        ...(input.employeeId !== undefined
+          ? { employeeId: input.employeeId }
+          : {}),
+        ...(rootChatId !== undefined ? { rootChatId } : {}),
+        ...(typeof input.keyword === "string"
+          ? { keyword: input.keyword }
+          : {}),
+        kind: input.kind ?? "all",
+        ...(from !== undefined ? { from } : {}),
+        ...(to !== undefined ? { to } : {}),
+        limit,
+        offset,
+      });
+      return toolResult({
+        now: {
+          unix: Math.floor(Date.now() / 1000),
+          iso: new Date().toISOString(),
+        },
+        hasMore: result.hasMore,
+        chats: result.chats,
+      });
+    },
   };
 }
 
@@ -2073,11 +2325,12 @@ function interruptTool(
  *
  * - Assistant (id 0): orchestration tools — `imb_set_employees`,
  *   `imb_create_chat`, `imb_add_participant`, `imb_read_chat`,
- *   `imb_list_employees`, `imb_toolset`, `imb_progress`,
+ *   `imb_search_chats`, `imb_list_employees`, `imb_toolset`, `imb_progress`,
  *   `imb_ask`, `imb_get_employee_stat`, `imb_interrupt`; plus
  *   `imb_send_message`, the cron tools and `imb_generate_image`
  *   (never gated: the assistant's `mcp` list is immutable).
- * - Participant employee: `imb_send_message`, `imb_read_chat`; plus
+ * - Participant employee: `imb_send_message`, `imb_read_chat`,
+ *   `imb_search_chats`; plus
  *   `imb_set_cronjob` / `imb_remove_cronjob` / `imb_generate_image` when the
  *   corresponding opt-in marker is present in `mcp` (the image tool also
  *   needs `IMAGE_GENERATION_ENABLED`). Employees have no structured
@@ -2250,6 +2503,9 @@ export function createTeamToolDefinitions(
     }
   }
   tools.push(sendMessageTool(env));
-  tools.push(readChatTool(employeeId, chatId));
+  tools.push(readChatTool(employeeId));
+  // Conversation memory is for every employee (and the assistant): it is not
+  // an opt-in capability, so it sits beside the two unconditional chat tools.
+  tools.push(searchChatsTool());
   return tools;
 }

@@ -73,10 +73,13 @@ import { createEmployee } from "../../src/main/db/employees";
 import { normalizeRefName, wrapRefName } from "../../src/shared/ref-names";
 import {
   createChat,
+  deleteChats,
   getChat,
   listChatSummaries,
   listTaskGroupsOf,
 } from "../../src/main/db/chats";
+import type { ChatSearchHit } from "../../src/main/db/chat-search";
+import { getReadCursor } from "../../src/main/db/read-cursors";
 import {
   appendMessage,
   getMessageById,
@@ -250,6 +253,11 @@ async function main(): Promise<void> {
     // `imb_ask` for an employee (its own direct chat only), and the answer that
     // wakes it: both are real tool/handler writes no E2E case can produce.
     await runDirectAskChecks();
+
+    // Conversation memory: `imb_search_chats` filters past conversations by
+    // employee / keyword / kind / time window, and `imb_read_chat` (`full`)
+    // reads any of them without touching the read cursor.
+    await runChatSearchChecks();
 
     const server = await startRpcServer({
       config: { listen: "127.0.0.1:0", token: TOKEN, dataRoot, tls: null },
@@ -2504,6 +2512,625 @@ async function runProjectContextChecks(): Promise<void> {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+/**
+ * Conversation memory: `imb_search_chats` (filters + paging) and the
+ * `imb_read_chat` `full` read it feeds into (any conversation, cursor
+ * untouched).
+ */
+async function runChatSearchChecks(): Promise<void> {
+  const env = { rootDir: tmpdir() };
+  const empA = createEmployee({
+    name: "Harness Search Ada",
+    role: "Engineer",
+  }).id;
+  const empB = createEmployee({
+    name: "Harness Search Bee",
+    role: "Designer",
+  }).id;
+
+  const root = createChat("Harness Search Root", [0]);
+  const group1 = createChat("Harness Search Alpha", [0, empA], {
+    fromChatId: root.id,
+  });
+  const group2 = createChat("Harness Search Beta", [0, empA, empB], {
+    fromChatId: root.id,
+  });
+  const directB = createChat("Harness Search Direct", [empB], {
+    directEmployeeId: empB,
+  });
+  const bridged = createChat("Harness Search Bridged", [0], {
+    source: "wechat",
+    sourceSession: `search-${randomUUID()}`,
+  });
+  const otherRoot = createChat("Harness Search Other Root", [0]);
+  const otherGroup = createChat("Harness Search Other Group", [0], {
+    fromChatId: otherRoot.id,
+  });
+  const nestedGroup = createChat("Harness Search Nested", [0], {
+    fromChatId: group1.id,
+  });
+
+  const T1 = 1_700_000_000;
+  const T2 = T1 + 100_000;
+  const T3 = T2 + 100_000;
+  const T4 = T3 + 100_000;
+  const T5 = T4 + 100_000;
+  const addMessage = (
+    chatId: number,
+    sender: number | null,
+    content: string,
+    at: number,
+    options?: Parameters<typeof appendMessage>[3],
+  ) => {
+    const message = appendMessage(chatId, sender, content, options);
+    getDB()
+      .prepare("UPDATE messages SET created_at = ? WHERE id = ?")
+      .run(at, message.id);
+    getDB()
+      .prepare("UPDATE chats SET last_message_at = ? WHERE id = ?")
+      .run(at, chatId);
+    return message;
+  };
+
+  const rootMsg = addMessage(
+    root.id,
+    null,
+    "HarnessSearchZephyr root note",
+    T1,
+  );
+  const group1Msg = addMessage(
+    group1.id,
+    empA,
+    "HarnessSearchZephyr group one note",
+    T2,
+  );
+  const group1Ack = addMessage(group1.id, 0, "AckNoiseXyzz", T2, {
+    kind: "ack",
+  });
+  const group2Msg1 = addMessage(
+    group2.id,
+    empA,
+    "HarnessSearchZephyr group two note",
+    T3,
+  );
+  const group2Msg2 = addMessage(group2.id, empB, "这里记录了秘密方案", T3);
+  const directMsg = addMessage(
+    directB.id,
+    null,
+    "HarnessSearchZephyr direct note",
+    T4,
+  );
+  const directReply = addMessage(
+    directB.id,
+    empB,
+    "HarnessSearchZephyr direct reply",
+    T4,
+  );
+  const bridgedMsg = addMessage(
+    bridged.id,
+    null,
+    "HarnessSearchZephyr bridged note",
+    T5,
+  );
+
+  const toolsFor = (employeeId: number, chatId: number, directChat = false) =>
+    createTeamToolDefinitions({ env, employeeId, chatId, directChat });
+  const assistantTools = toolsFor(0, root.id);
+  const employeeTools = toolsFor(empA, group1.id);
+  const directTools = toolsFor(empB, directB.id, true);
+  const toolNames = (tools: ReturnType<typeof toolsFor>) =>
+    tools.map((tool) => tool.name).join(", ");
+  check(
+    "the assistant gets imb_search_chats",
+    assistantTools.some((tool) => tool.name === "imb_search_chats"),
+    toolNames(assistantTools),
+  );
+  check(
+    "every employee gets imb_search_chats in a task group",
+    employeeTools.some((tool) => tool.name === "imb_search_chats"),
+    toolNames(employeeTools),
+  );
+  check(
+    "every employee gets imb_search_chats in its direct chat",
+    directTools.some((tool) => tool.name === "imb_search_chats"),
+    toolNames(directTools),
+  );
+
+  const searchTool = employeeTools.find(
+    (tool) => tool.name === "imb_search_chats",
+  );
+  if (!searchTool)
+    throw new Error("the employee tool set lacks imb_search_chats");
+  const search = async (params: unknown) =>
+    toolResultJson(
+      await callTeamTool(searchTool, "harness-search", params),
+    ) as {
+      now: { unix: number; iso: string };
+      hasMore: boolean;
+      chats: ChatSearchHit[];
+    };
+  const orderedIds = (result: { chats: ChatSearchHit[] }) =>
+    result.chats.map((chat) => chat.chatId);
+  const sortedIds = (result: { chats: ChatSearchHit[] }) =>
+    orderedIds(result).sort((a, b) => a - b);
+  const expectIds = (
+    label: string,
+    result: { chats: ChatSearchHit[] },
+    expected: number[],
+  ) =>
+    check(
+      label,
+      JSON.stringify(sortedIds(result)) ===
+        JSON.stringify([...expected].sort((a, b) => a - b)),
+      JSON.stringify(orderedIds(result)),
+    );
+
+  const all = await search({ keyword: "HarnessSearchZephyr" });
+  expectIds(
+    "a keyword hit returns root, task group, direct and bridged conversations",
+    all,
+    [root.id, group1.id, group2.id, directB.id, bridged.id],
+  );
+  check(
+    "search results are ordered by latest activity",
+    JSON.stringify(orderedIds(all)) ===
+      JSON.stringify([bridged.id, directB.id, group2.id, group1.id, root.id]),
+    JSON.stringify(orderedIds(all)),
+  );
+  check(
+    "the result carries the server's current time",
+    Math.abs(all.now.unix - Math.floor(Date.now() / 1000)) < 60 &&
+      !Number.isNaN(Date.parse(all.now.iso)),
+    JSON.stringify(all.now),
+  );
+
+  const rootHit = all.chats.find((chat) => chat.chatId === root.id);
+  const group2Hit = all.chats.find((chat) => chat.chatId === group2.id);
+  const directHit = all.chats.find((chat) => chat.chatId === directB.id);
+  const bridgedHit = all.chats.find((chat) => chat.chatId === bridged.id);
+  check(
+    "hits carry kind, nesting and source metadata",
+    rootHit?.kind === "chat" &&
+      rootHit.fromChatId === null &&
+      rootHit.source === null &&
+      group2Hit?.kind === "group" &&
+      group2Hit.fromChatId === root.id &&
+      directHit?.kind === "direct" &&
+      directHit.source === null &&
+      bridgedHit?.kind === "chat" &&
+      bridgedHit.source === "wechat",
+    JSON.stringify({ rootHit, group2Hit, directHit, bridgedHit }),
+  );
+  check(
+    "hits carry resolved participant names",
+    group2Hit?.participants.some(
+      (participant) =>
+        participant.id === empA && participant.name === "Harness Search Ada",
+    ) === true &&
+      group2Hit.participants.some(
+        (participant) =>
+          participant.id === empB && participant.name === "Harness Search Bee",
+      ) === true,
+    JSON.stringify(group2Hit?.participants),
+  );
+  check(
+    "messageCount counts real messages and skips app acks",
+    rootHit?.messageCount === 1 &&
+      all.chats.find((chat) => chat.chatId === group1.id)?.messageCount === 1 &&
+      group2Hit?.messageCount === 2,
+    JSON.stringify(all.chats.map((chat) => [chat.chatId, chat.messageCount])),
+  );
+  check(
+    "a content hit carries the matching message and snippet",
+    group2Hit?.match?.messageId === group2Msg1.id &&
+      group2Hit.match.snippet.includes("«HarnessSearchZephyr»"),
+    JSON.stringify(group2Hit?.match),
+  );
+  check(
+    "a content hit picks the latest matching message",
+    directHit?.match?.messageId === directReply.id &&
+      bridgedHit?.match?.messageId === bridgedMsg.id,
+    JSON.stringify({ direct: directHit?.match, bridged: bridgedHit?.match }),
+  );
+
+  const titleOnly = await search({ keyword: "Alpha", kind: "group" });
+  expectIds("a title keyword match is returned", titleOnly, [group1.id]);
+  check(
+    "a title-only match carries no message match",
+    titleOnly.chats[0]?.match === undefined,
+    JSON.stringify(titleOnly.chats[0]?.match),
+  );
+
+  const chineseShort = await search({ keyword: "秘密" });
+  expectIds(
+    "a 1-2 char Chinese keyword hits via the LIKE fallback",
+    chineseShort,
+    [group2.id],
+  );
+  check(
+    "the short-keyword hit carries its message snippet",
+    chineseShort.chats[0]?.match?.messageId === group2Msg2.id &&
+      chineseShort.chats[0].match.snippet.includes("«秘密»"),
+    JSON.stringify(chineseShort.chats[0]?.match),
+  );
+
+  const ackOnly = await search({ keyword: "AckNoiseXyzz" });
+  expectIds("app acks are never matched by keyword", ackOnly, []);
+
+  expectIds(
+    "kind=chat returns only root chats",
+    await search({ keyword: "HarnessSearchZephyr", kind: "chat" }),
+    [root.id, bridged.id],
+  );
+  expectIds(
+    "kind=group returns only task groups",
+    await search({ keyword: "HarnessSearchZephyr", kind: "group" }),
+    [group1.id, group2.id],
+  );
+  expectIds(
+    "kind=direct returns only employee direct chats",
+    await search({ keyword: "HarnessSearchZephyr", kind: "direct" }),
+    [directB.id],
+  );
+
+  expectIds(
+    "employeeId limits to conversations the employee takes part in",
+    await search({ employeeId: empA }),
+    [group1.id, group2.id],
+  );
+  expectIds(
+    "employeeId also matches a direct-chat owner",
+    await search({ employeeId: empB }),
+    [group2.id, directB.id],
+  );
+  expectIds(
+    "employeeId 0 is the assistant (root chats + task groups, not another employee's direct chat)",
+    await search({ employeeId: 0, keyword: "HarnessSearchZephyr" }),
+    [root.id, group1.id, group2.id, bridged.id],
+  );
+
+  expectIds(
+    "a time window keeps only conversations with activity inside it",
+    await search({ keyword: "HarnessSearchZephyr", from: T2, to: T3 }),
+    [group1.id, group2.id],
+  );
+  expectIds(
+    "a title hit needs a message inside the window too",
+    await search({ keyword: "Alpha", from: T4, to: T5 }),
+    [],
+  );
+  expectIds(
+    "a title hit with activity inside the window matches",
+    await search({ keyword: "Alpha", from: T1, to: T2 }),
+    [group1.id],
+  );
+  expectIds(
+    "without a keyword the window still requires message activity",
+    await search({ from: T1, to: T1 }),
+    [root.id],
+  );
+  expectIds(
+    "ISO date-only bounds cover the local day",
+    await search({
+      from: localDate(T2),
+      to: localDate(T2),
+    }),
+    [group1.id],
+  );
+  expectIds(
+    "numeric-string UNIX bounds are accepted",
+    await search({
+      keyword: "HarnessSearchZephyr",
+      from: String(T2),
+      to: String(T3),
+    }),
+    [group1.id, group2.id],
+  );
+
+  const page1 = await search({ keyword: "HarnessSearchZephyr", limit: 2 });
+  check(
+    "limit caps a page and reports hasMore",
+    JSON.stringify(orderedIds(page1)) ===
+      JSON.stringify([bridged.id, directB.id]) && page1.hasMore === true,
+    JSON.stringify({ ids: orderedIds(page1), hasMore: page1.hasMore }),
+  );
+  const page2 = await search({
+    keyword: "HarnessSearchZephyr",
+    limit: 2,
+    offset: 2,
+  });
+  check(
+    "offset pages through the result",
+    JSON.stringify(orderedIds(page2)) ===
+      JSON.stringify([group2.id, group1.id]) && page2.hasMore === true,
+    JSON.stringify({ ids: orderedIds(page2), hasMore: page2.hasMore }),
+  );
+  const page3 = await search({
+    keyword: "HarnessSearchZephyr",
+    limit: 2,
+    offset: 4,
+  });
+  check(
+    "the final page reports hasMore=false",
+    JSON.stringify(orderedIds(page3)) === JSON.stringify([root.id]) &&
+      page3.hasMore === false,
+    JSON.stringify({ ids: orderedIds(page3), hasMore: page3.hasMore }),
+  );
+
+  const searchThrows = async (params: unknown) =>
+    rejects(() => callTeamTool(searchTool, "harness-search-bad", params));
+  check(
+    "an inverted time range is rejected",
+    await searchThrows({ from: T3, to: T2 }),
+  );
+  check(
+    "an unparseable date is rejected",
+    await searchThrows({ from: "not-a-date" }),
+  );
+  check(
+    "an impossible calendar date is rejected",
+    await searchThrows({ from: "2023-02-30" }),
+  );
+  check("an out-of-range limit is rejected", await searchThrows({ limit: 51 }));
+  check("an unknown kind is rejected", await searchThrows({ kind: "task" }));
+  check(
+    "a negative employeeId is rejected",
+    await searchThrows({ employeeId: -1 }),
+  );
+
+  const underRoot = await search({ rootChatId: root.id });
+  expectIds(
+    "rootChatId returns only the task groups directly spawned by that root",
+    underRoot,
+    [group1.id, group2.id],
+  );
+  check(
+    "rootChatId excludes the root itself and deeper descendants",
+    !orderedIds(underRoot).includes(root.id) &&
+      !orderedIds(underRoot).includes(nestedGroup.id),
+    JSON.stringify(orderedIds(underRoot)),
+  );
+  check(
+    "rootChatId orders its groups by latest activity",
+    JSON.stringify(orderedIds(underRoot)) ===
+      JSON.stringify([group2.id, group1.id]),
+    JSON.stringify(orderedIds(underRoot)),
+  );
+  expectIds(
+    "rootChatId of another root returns only that root's own groups",
+    await search({ rootChatId: otherRoot.id }),
+    [otherGroup.id],
+  );
+  expectIds(
+    "rootChatId composes with employeeId",
+    await search({ rootChatId: root.id, employeeId: empB }),
+    [group2.id],
+  );
+  expectIds(
+    "rootChatId composes with keyword and still excludes the root",
+    await search({ rootChatId: root.id, keyword: "HarnessSearchZephyr" }),
+    [group1.id, group2.id],
+  );
+  expectIds(
+    "rootChatId composes with the time window",
+    await search({ rootChatId: root.id, from: T2, to: T2 }),
+    [group1.id],
+  );
+  const rootGroupKind = await search({ rootChatId: root.id, kind: "group" });
+  check(
+    "rootChatId with kind=group matches rootChatId alone",
+    JSON.stringify(orderedIds(rootGroupKind)) ===
+      JSON.stringify(orderedIds(underRoot)),
+    JSON.stringify(orderedIds(rootGroupKind)),
+  );
+  const rootPage = await search({ rootChatId: root.id, limit: 1 });
+  check(
+    "rootChatId pages with limit/offset/hasMore",
+    JSON.stringify(orderedIds(rootPage)) === JSON.stringify([group2.id]) &&
+      rootPage.hasMore === true,
+    JSON.stringify({ ids: orderedIds(rootPage), hasMore: rootPage.hasMore }),
+  );
+  const rootPage2 = await search({
+    rootChatId: root.id,
+    limit: 1,
+    offset: 1,
+  });
+  check(
+    "the second rootChatId page carries the remaining group",
+    JSON.stringify(orderedIds(rootPage2)) === JSON.stringify([group1.id]) &&
+      rootPage2.hasMore === false,
+    JSON.stringify({ ids: orderedIds(rootPage2), hasMore: rootPage2.hasMore }),
+  );
+  check(
+    "rootChatId with kind=chat is rejected",
+    await searchThrows({ rootChatId: root.id, kind: "chat" }),
+  );
+  check(
+    "rootChatId with kind=direct is rejected",
+    await searchThrows({ rootChatId: root.id, kind: "direct" }),
+  );
+  check(
+    "an unknown rootChatId is rejected",
+    await searchThrows({ rootChatId: 99_999_999 }),
+  );
+  let nonRootMessage = "";
+  try {
+    await callTeamTool(searchTool, "harness-search-nonroot", {
+      rootChatId: group1.id,
+    });
+  } catch (err) {
+    nonRootMessage = err instanceof Error ? err.message : String(err);
+  }
+  check(
+    "a task group id is rejected as rootChatId and the error names its root id",
+    nonRootMessage.includes(String(root.id)),
+    nonRootMessage,
+  );
+
+  const tempDel = createChat("Harness Search Deleted", [0]);
+  addMessage(tempDel.id, null, "HarnessSearchDeleted marker", T5);
+  expectIds(
+    "a conversation is searchable before deletion",
+    await search({ keyword: "HarnessSearchDeleted" }),
+    [tempDel.id],
+  );
+  deleteChats([tempDel.id]);
+  expectIds(
+    "a deleted conversation (and its messages) is no longer searchable",
+    await search({ keyword: "HarnessSearchDeleted" }),
+    [],
+  );
+
+  const readTool = employeeTools.find((tool) => tool.name === "imb_read_chat");
+  if (!readTool) throw new Error("the employee tool set lacks imb_read_chat");
+  const read = async (params: unknown) =>
+    toolResultJson(await callTeamTool(readTool, "harness-read", params)) as {
+      from: number | null;
+      full?: boolean;
+      hasMore?: boolean;
+      nextAfter?: number;
+      messages: Array<{ id: number; kind: string }>;
+    };
+
+  const beforeRootCursor = getReadCursor(empA, root.id);
+  const fullRoot = await read({ chatId: root.id, full: true });
+  check(
+    "an employee can full-read a conversation through the search path",
+    fullRoot.full === true &&
+      fullRoot.messages.some((message) => message.id === rootMsg.id),
+    JSON.stringify(fullRoot),
+  );
+  check(
+    "a full read does not touch the caller's read cursor",
+    beforeRootCursor === 0 && getReadCursor(empA, root.id) === 0,
+    `${beforeRootCursor} / ${getReadCursor(empA, root.id)}`,
+  );
+  const fullDirect = await read({ chatId: directB.id, full: true });
+  check(
+    "another employee can full-read a colleague's direct chat",
+    fullDirect.messages.map((message) => message.id).join(",") ===
+      [directMsg.id, directReply.id].join(","),
+    JSON.stringify(fullDirect.messages),
+  );
+  const fullGroup1 = await read({ chatId: group1.id, full: true });
+  check(
+    "a full read skips app acks",
+    fullGroup1.messages.map((message) => message.id).join(",") ===
+      String(group1Msg.id),
+    JSON.stringify(fullGroup1.messages),
+  );
+  check(
+    "the ack row stays in the DB but is never returned",
+    getMessageById(group1Ack.id)?.kind === "ack",
+  );
+  const pagedRead = await read({
+    chatId: group2.id,
+    full: true,
+    after: group2Msg1.id,
+  });
+  check(
+    "a full read pages with after",
+    pagedRead.messages.map((message) => message.id).join(",") ===
+      String(group2Msg2.id) && pagedRead.hasMore === false,
+    JSON.stringify(pagedRead),
+  );
+  check(
+    "after without full is still rejected",
+    await rejects(() =>
+      callTeamTool(readTool, "harness-read-bad", {
+        chatId: group1.id,
+        after: 1,
+      }),
+    ),
+  );
+  check(
+    "a full read of an unknown chat is rejected",
+    await rejects(() =>
+      callTeamTool(readTool, "harness-read-bad", {
+        chatId: 99_999_999,
+        full: true,
+      }),
+    ),
+  );
+  check(
+    "full-reading a conversation leaves every other cursor untouched",
+    getReadCursor(empA, group2.id) === 0,
+    String(getReadCursor(empA, group2.id)),
+  );
+
+  const bulk = createChat("Harness Search Bulk", [0, empA], {
+    fromChatId: root.id,
+  });
+  const bulkIds: number[] = [];
+  for (let index = 0; index < 105; index += 1) {
+    bulkIds.push(appendMessage(bulk.id, empA, `bulk line ${index}`).id);
+  }
+  const bulkFirst = await read({ chatId: bulk.id, full: true });
+  check(
+    "a full read stops at one 100-message page and reports hasMore",
+    bulkFirst.messages.length === 100 &&
+      bulkFirst.hasMore === true &&
+      bulkFirst.nextAfter === bulkIds[99],
+    JSON.stringify({
+      length: bulkFirst.messages.length,
+      hasMore: bulkFirst.hasMore,
+      nextAfter: bulkFirst.nextAfter,
+    }),
+  );
+  const bulkRest = await read({
+    chatId: bulk.id,
+    full: true,
+    after: bulkFirst.nextAfter,
+  });
+  check(
+    "the next page continues after nextAfter and ends the conversation",
+    bulkRest.messages.map((message) => message.id).join(",") ===
+      bulkIds.slice(100).join(",") && bulkRest.hasMore === false,
+    JSON.stringify({
+      ids: bulkRest.messages.map((message) => message.id),
+      hasMore: bulkRest.hasMore,
+    }),
+  );
+
+  const promptBase = {
+    personaParts: ["## Persona\n\nBe brief."],
+    name: "Ada",
+    role: "Researcher",
+    employeeId: empA,
+    chatId: group1.id,
+    fromChatId: root.id,
+    directChat: false,
+    toolEntries: [
+      { name: "imb_search_chats", snippet: "search past conversations" },
+    ],
+    toolsGuidelines: ["Use bash for file operations"],
+  };
+  const employeePrompt = buildEmployeeSystemPrompt({
+    ...promptBase,
+    isAssistant: false,
+  });
+  const assistantPrompt = buildEmployeeSystemPrompt({
+    ...promptBase,
+    isAssistant: true,
+  });
+  check(
+    "both roles are taught to recall past conversations across task groups",
+    employeePrompt.includes("## Recalling Past Conversations") &&
+      employeePrompt.includes("several related task group chats") &&
+      employeePrompt.includes("imb_search_chats") &&
+      employeePrompt.includes("rootChatId") &&
+      assistantPrompt.includes("## Recalling Past Conversations") &&
+      assistantPrompt.includes("several related task group chats") &&
+      assistantPrompt.includes("rootChatId"),
+  );
+}
+
+function localDate(unixSeconds: number): string {
+  const date = new Date(unixSeconds * 1000);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 function requireChatId(value: number | undefined): number {

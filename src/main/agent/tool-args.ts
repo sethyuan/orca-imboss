@@ -156,6 +156,21 @@ function summarizeKnown(
       const chatId = text(record.chatId);
       return chatId ? `chat ${chatId}` : "";
     }
+    case "imb_search_chats": {
+      const parts: string[] = [];
+      const employeeId = text(record.employeeId);
+      if (employeeId) parts.push(`employee ${employeeId}`);
+      const rootChatId = text(record.rootChatId);
+      if (rootChatId) parts.push(`root ${rootChatId}`);
+      const keyword = normalizeWhitespace(text(record.keyword));
+      if (keyword) parts.push(`"${truncate(keyword, MAX_VALUE)}"`);
+      const kind = text(record.kind);
+      if (kind && kind !== "all") parts.push(kind);
+      const from = text(record.from);
+      const to = text(record.to);
+      if (from || to) parts.push(`${from || "…"}..${to || "…"}`);
+      return truncate(parts.join(" · "), MAX_SUMMARY);
+    }
     case "imb_progress":
       return Array.isArray(record.steps) ? `${record.steps.length} steps` : "";
     case "imb_ask": {

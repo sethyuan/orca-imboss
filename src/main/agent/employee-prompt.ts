@@ -3,6 +3,7 @@ import {
   ASSISTANT_REPORT_PROMPT,
   buildEmployeeRolePrompt,
   COMMENT_RESPONSE_PROMPT,
+  CONVERSATION_MEMORY_PROMPT,
   EMPLOYEE_DIRECT_CHAT_PROMPT,
   EMPLOYEE_REPORT_PROMPT,
   MENTION_HANDLING_PROMPT,
@@ -26,6 +27,7 @@ import { BuildEmployeeSystemPromptArgs } from "@shared/types";
  * [report skill: assistant aggregation/progress/summary OR employee result report
  *  OR — in an employee direct chat — the "your final text is the reply" rule]
  * [@-mention handling]
+ * [recalling past conversations]
  * [comments handling: employee answers them OR the assistant routes + relays]
  * [never block waiting]
  * [response language]
@@ -126,6 +128,7 @@ export function buildEmployeeSystemPrompt({
     persona,
     reportBlock,
     MENTION_HANDLING_PROMPT,
+    CONVERSATION_MEMORY_PROMPT,
     commentBlock,
     NEVER_BLOCK_WAITING_PROMPT,
     RESPONSE_LANGUAGE_PROMPT,
