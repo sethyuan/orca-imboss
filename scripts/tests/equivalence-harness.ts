@@ -27,12 +27,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import * as grpc from "@grpc/grpc-js";
 import protobuf from "protobufjs";
 import {
@@ -57,13 +58,25 @@ import {
 import { getDB, initDatabase } from "../../src/main/db";
 import { createTeamToolDefinitions } from "../../src/main/agent/builtin-tools";
 import {
+  canonicalPath,
+  MAX_PROJECT_DIRS,
+  MAX_PROJECT_INSTRUCTION_BYTES,
+  readProjectContextFiles,
+  resolveProjectDirs,
+} from "../../src/main/agent/project-context";
+import {
   formatAnswerPrompt,
   isAnswerPrompt,
 } from "../../src/main/agent/ask-answer-prompt";
 import { readSessionActivity } from "../../src/main/agent/session-queue";
 import { createEmployee } from "../../src/main/db/employees";
 import { normalizeRefName, wrapRefName } from "../../src/shared/ref-names";
-import { createChat, listTaskGroupsOf } from "../../src/main/db/chats";
+import {
+  createChat,
+  getChat,
+  listChatSummaries,
+  listTaskGroupsOf,
+} from "../../src/main/db/chats";
 import {
   appendMessage,
   getMessageById,
@@ -90,7 +103,11 @@ import {
   ROOM_LINGER_MS,
 } from "../../src/shared/constants/work-status";
 import { TASK_PROGRESS_REMINDER_INTERVAL_MS } from "../../src/shared/constants/task-progress-reminder";
-import type { MessageStep, WorkRoomsPayload } from "../../src/shared/types";
+import type {
+  MessageAttachment,
+  MessageStep,
+  WorkRoomsPayload,
+} from "../../src/shared/types";
 import { sweepTransferTempRoot } from "../../src/main/file-browser";
 import { registerRemoteHandlers } from "../../src/main/ipc";
 import { initLocale } from "../../src/main/locale";
@@ -128,6 +145,16 @@ function check(label: string, ok: boolean, detail?: string): void {
 function throws(fn: () => unknown): boolean {
   try {
     fn();
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** True when the async `fn` rejects — the tool/async counterpart of `throws`. */
+async function rejects(fn: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await fn();
     return false;
   } catch {
     return true;
@@ -184,6 +211,9 @@ async function main(): Promise<void> {
     // files are ones the app stored itself — a sentence the boss typed by hand must
     // never disappear (QA round 4).
     runAttachmentBlurbChecks();
+    // Project-level AGENTS.md: which folder a chat resolves to, what is read
+    // from it, and how the two tool paths feed that resolver.
+    await runProjectContextChecks();
     // The generated system prompt must not carry anything volatile (Pi records a
     // new `preamble` revision — the whole system prompt — on every change), and
     // the two role variants must stay distinct.
@@ -2029,6 +2059,453 @@ async function runJoinNoticeChecks(): Promise<void> {
 }
 
 /** The `chatId` returned by `imb_create_chat`, narrowed to a chat id. */
+/**
+ * Project-level `AGENTS.md` support: how a chat resolves its project folder(s),
+ * how a folder's instruction file is discovered and read, and how the two tool
+ * paths (`imb_create_chat.projectDir` and `imb_send_message` folder
+ * attachments) feed that resolver. Runs against real temp directories and the
+ * real SQLite DB.
+ */
+async function runProjectContextChecks(): Promise<void> {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "imboss-project-ctx-")));
+  try {
+    const projectA = join(root, "project-a");
+    const projectB = join(root, "project-b");
+    const projectC = join(root, "project-c");
+    for (const dir of [projectA, projectB, projectC]) mkdirSync(dir);
+    writeFileSync(join(projectA, "AGENTS.md"), "# Project A rules\n");
+    const folderAttachment = (dir: string): MessageAttachment => ({
+      name: basename(dir),
+      size: 0,
+      type: "folder",
+      path: dir,
+      kind: "folder",
+    });
+
+    // ── `createChat` normalization / readback ─────────────────────────────
+    const explicit = createChat("Harness project explicit", [0], {
+      projectDir: projectA,
+    });
+    check(
+      "createChat stores a valid projectDir canonically and getChat reads it back",
+      explicit.projectDir === projectA &&
+        getChat(explicit.id)?.projectDir === projectA,
+      String(explicit.projectDir),
+    );
+    const notADir = join(root, "not-a-dir.txt");
+    writeFileSync(notADir, "x");
+    check(
+      "relative / missing / file / over-long projectDir values are stored as null",
+      createChat("Harness project bad rel", [0], { projectDir: "relative/dir" })
+        .projectDir === null &&
+        createChat("Harness project bad missing", [0], {
+          projectDir: join(root, "missing-dir"),
+        }).projectDir === null &&
+        createChat("Harness project bad file", [0], { projectDir: notADir })
+          .projectDir === null &&
+        createChat("Harness project bad long", [0], {
+          projectDir: "/" + "a".repeat(5000),
+        }).projectDir === null,
+    );
+    check(
+      "chat summaries carry projectDir through their explicit column list",
+      listChatSummaries().find((chat) => chat.id === explicit.id)
+        ?.projectDir === projectA,
+    );
+
+    // ── resolveProjectDirs: sources and priority ──────────────────────────
+    const bossChat = createChat("Harness project boss", [0]);
+    appendMessage(bossChat.id, null, "old project", {
+      attachments: [folderAttachment(projectA)],
+    });
+    appendMessage(bossChat.id, null, "new project", {
+      attachments: [folderAttachment(projectB), folderAttachment(projectC)],
+    });
+    check(
+      "the newest boss message with folder attachments designates the project",
+      JSON.stringify(resolveProjectDirs(bossChat.id)) ===
+        JSON.stringify([projectB, projectC]),
+      JSON.stringify(resolveProjectDirs(bossChat.id)),
+    );
+
+    const peer = createEmployee({
+      name: "Harness project peer",
+      role: "Developer",
+    }).id;
+    const employeeFolderChat = createChat("Harness project employee folder", [
+      0,
+      peer,
+    ]);
+    appendMessage(employeeFolderChat.id, peer, "output folder", {
+      attachments: [folderAttachment(projectC)],
+    });
+    check(
+      "an employee's folder attachment does not designate the project folder",
+      resolveProjectDirs(employeeFolderChat.id).length === 0,
+    );
+
+    const explicitGroup = createChat(
+      "Harness project explicit group",
+      [0, peer],
+      {
+        fromChatId: bossChat.id,
+        projectDir: projectA,
+      },
+    );
+    appendMessage(explicitGroup.id, null, "a folder in the group", {
+      attachments: [folderAttachment(projectB)],
+    });
+    check(
+      "explicit project_dir wins over folder attachments and inheritance",
+      JSON.stringify(resolveProjectDirs(explicitGroup.id)) ===
+        JSON.stringify([projectA]),
+      JSON.stringify(resolveProjectDirs(explicitGroup.id)),
+    );
+
+    const inheritedGroup = createChat("Harness project inherited", [0, peer], {
+      fromChatId: bossChat.id,
+    });
+    check(
+      "a task group with no project folder of its own inherits its parent's",
+      JSON.stringify(resolveProjectDirs(inheritedGroup.id)) ===
+        JSON.stringify([projectB, projectC]),
+      JSON.stringify(resolveProjectDirs(inheritedGroup.id)),
+    );
+    const inheritedExplicit = createChat(
+      "Harness project inherited 2",
+      [0, peer],
+      {
+        fromChatId: explicitGroup.id,
+      },
+    );
+    check(
+      "inherit carries the parent's explicit project_dir",
+      JSON.stringify(resolveProjectDirs(inheritedExplicit.id)) ===
+        JSON.stringify([projectA]),
+      JSON.stringify(resolveProjectDirs(inheritedExplicit.id)),
+    );
+
+    const ghost = join(root, "ghost");
+    mkdirSync(ghost);
+    const ghostGroup = createChat("Harness project ghost", [0, peer], {
+      fromChatId: bossChat.id,
+    });
+    appendMessage(ghostGroup.id, null, "a folder that vanished", {
+      attachments: [folderAttachment(ghost)],
+    });
+    rmSync(ghost, { recursive: true });
+    check(
+      "a designation whose folder is gone yields no project (never an ancestor's)",
+      resolveProjectDirs(ghostGroup.id).length === 0,
+      JSON.stringify(resolveProjectDirs(ghostGroup.id)),
+    );
+
+    const cappedChat = createChat("Harness project capped", [0]);
+    const manyDirs: string[] = [];
+    for (let i = 0; i < MAX_PROJECT_DIRS + 2; i += 1) {
+      const dir = join(root, `many-${i}`);
+      mkdirSync(dir);
+      manyDirs.push(dir);
+    }
+    appendMessage(cappedChat.id, null, "many folders", {
+      attachments: manyDirs.map(folderAttachment),
+    });
+    check(
+      "at most MAX_PROJECT_DIRS folders are resolved, in attachment order",
+      JSON.stringify(resolveProjectDirs(cappedChat.id)) ===
+        JSON.stringify(manyDirs.slice(0, MAX_PROJECT_DIRS)),
+      JSON.stringify(resolveProjectDirs(cappedChat.id)),
+    );
+
+    // ── inheritance guards: cycle and depth cap ───────────────────────────
+    const loopA = createChat("Harness project loop a", [0]);
+    const loopB = createChat("Harness project loop b", [0], {
+      fromChatId: loopA.id,
+    });
+    getDB()
+      .prepare("UPDATE chats SET from_chat_id = ? WHERE id = ?")
+      .run(loopB.id, loopA.id);
+    check(
+      "a cyclic from_chat_id chain terminates with no project folder",
+      resolveProjectDirs(loopB.id).length === 0,
+    );
+    let deep = createChat("Harness project deep 0", [0], {
+      projectDir: projectA,
+    });
+    for (let i = 1; i <= 11; i += 1) {
+      deep = createChat(`Harness project deep ${i}`, [0], {
+        fromChatId: deep.id,
+      });
+    }
+    check(
+      "inheritance stops after the ancestor depth cap",
+      resolveProjectDirs(deep.id).length === 0,
+      JSON.stringify(resolveProjectDirs(deep.id)),
+    );
+
+    // ── readProjectContextFiles: discovery, priority, limits ──────────────
+    const fromProjectA = readProjectContextFiles([projectA]);
+    check(
+      "AGENTS.md in the project folder is read",
+      fromProjectA.length === 1 &&
+        fromProjectA[0].path === join(projectA, "AGENTS.md") &&
+        fromProjectA[0].content === "# Project A rules\n",
+      JSON.stringify(fromProjectA),
+    );
+    check(
+      "a folder without any instruction file contributes nothing",
+      readProjectContextFiles([projectB]).length === 0,
+    );
+    check(
+      "the same folder listed twice is read once",
+      readProjectContextFiles([projectA, projectA]).length === 1,
+    );
+    check(
+      "a file already loaded as an agent-root context file is skipped",
+      readProjectContextFiles(
+        [projectA],
+        new Set([canonicalPath(join(projectA, "AGENTS.md"))]),
+      ).length === 0,
+    );
+
+    const priorityDir = join(root, "priority");
+    mkdirSync(priorityDir);
+    writeFileSync(join(priorityDir, "AGENTS.md"), "plain\n");
+    writeFileSync(join(priorityDir, "AGENTS.override.md"), "override\n");
+    writeFileSync(join(priorityDir, "CLAUDE.md"), "claude\n");
+    check(
+      "AGENTS.override.md wins over AGENTS.md and CLAUDE.md",
+      readProjectContextFiles([priorityDir])[0]?.content === "override\n",
+      JSON.stringify(readProjectContextFiles([priorityDir])),
+    );
+
+    const claudeDir = join(root, "claude-only");
+    mkdirSync(claudeDir);
+    writeFileSync(join(claudeDir, "CLAUDE.md"), "claude rules\n");
+    check(
+      "CLAUDE.md is read when no AGENTS file exists",
+      readProjectContextFiles([claudeDir])[0]?.content === "claude rules\n",
+      JSON.stringify(readProjectContextFiles([claudeDir])),
+    );
+
+    const dirCandidate = join(root, "dir-candidate");
+    mkdirSync(join(dirCandidate, "AGENTS.md"), { recursive: true });
+    writeFileSync(join(dirCandidate, "CLAUDE.md"), "fallback\n");
+    check(
+      "a directory named like a candidate file is skipped for the next candidate",
+      readProjectContextFiles([dirCandidate])[0]?.content === "fallback\n",
+      JSON.stringify(readProjectContextFiles([dirCandidate])),
+    );
+
+    const bomDir = join(root, "bom");
+    mkdirSync(bomDir);
+    writeFileSync(join(bomDir, "AGENTS.md"), "\uFEFFbom rules\n");
+    check(
+      "a UTF-8 BOM is stripped from the instruction file",
+      readProjectContextFiles([bomDir])[0]?.content === "bom rules\n",
+      JSON.stringify(readProjectContextFiles([bomDir])),
+    );
+
+    const exactDir = join(root, "exact-cap");
+    mkdirSync(exactDir);
+    const exactContent = "y".repeat(MAX_PROJECT_INSTRUCTION_BYTES);
+    writeFileSync(join(exactDir, "AGENTS.md"), exactContent);
+    check(
+      "a file exactly at the byte cap is not truncated",
+      readProjectContextFiles([exactDir])[0]?.content === exactContent,
+    );
+
+    const bigDir = join(root, "big");
+    mkdirSync(bigDir);
+    const bigContent = "x".repeat(MAX_PROJECT_INSTRUCTION_BYTES + 1000);
+    writeFileSync(join(bigDir, "AGENTS.md"), bigContent);
+    const big = readProjectContextFiles([bigDir])[0];
+    check(
+      "a file over the cap is truncated to the cap with a size note",
+      big?.content ===
+        `${bigContent.slice(0, MAX_PROJECT_INSTRUCTION_BYTES)}\n\n… (truncated: file is ${bigContent.length} bytes)`,
+      `${big?.content.length} chars`,
+    );
+
+    const multiDir = join(root, "multibyte");
+    mkdirSync(multiDir);
+    const multiContent = `a${"é".repeat(40_000)}`;
+    writeFileSync(join(multiDir, "AGENTS.md"), multiContent);
+    const multi = readProjectContextFiles([multiDir])[0];
+    check(
+      "truncation drops a split multi-byte tail instead of leaving U+FFFD",
+      multi !== undefined &&
+        !multi.content.includes("\uFFFD") &&
+        multi.content.startsWith(`a${"é".repeat(32_767)}`),
+    );
+
+    // ── tools: imb_create_chat.projectDir and imb_send_message folder ──────
+    const toolRoot = createChat("Harness project tools root", [0, peer]);
+    const tools = createTeamToolDefinitions({
+      env: { rootDir: tmpdir() },
+      employeeId: 0,
+      chatId: toolRoot.id,
+    });
+    const pick = (name: string) => {
+      const found = tools.find((candidate) => candidate.name === name);
+      if (!found) throw new Error(`the assistant tool set is missing ${name}`);
+      return found;
+    };
+    const createChatTool = pick("imb_create_chat");
+    const sendMessageTool = pick("imb_send_message");
+
+    const created = await callTeamTool(
+      createChatTool,
+      "harness-project-create",
+      {
+        title: "Harness project tool group",
+        participants: [peer],
+        projectDir: projectC,
+      },
+    );
+    const toolGroupId = requireChatId(
+      (toolResultJson(created) as { chatId?: number }).chatId,
+    );
+    check(
+      "imb_create_chat stores projectDir and echoes it back",
+      getChat(toolGroupId)?.projectDir === projectC &&
+        (toolResultJson(created) as { projectDir?: string }).projectDir ===
+          projectC,
+      JSON.stringify(toolResultJson(created)),
+    );
+    check(
+      "a session in that group resolves to the created chat's project folder",
+      JSON.stringify(resolveProjectDirs(toolGroupId)) ===
+        JSON.stringify([projectC]),
+      JSON.stringify(resolveProjectDirs(toolGroupId)),
+    );
+    check(
+      "imb_create_chat rejects a relative projectDir",
+      await rejects(() =>
+        callTeamTool(createChatTool, "harness-project-bad-rel", {
+          title: "Harness bad rel",
+          participants: [peer],
+          projectDir: "relative/dir",
+        }),
+      ),
+    );
+    check(
+      "imb_create_chat rejects a missing projectDir",
+      await rejects(() =>
+        callTeamTool(createChatTool, "harness-project-bad-missing", {
+          title: "Harness bad missing",
+          participants: [peer],
+          projectDir: join(root, "missing-dir"),
+        }),
+      ),
+    );
+    check(
+      "imb_create_chat rejects a projectDir that is a file",
+      await rejects(() =>
+        callTeamTool(createChatTool, "harness-project-bad-file", {
+          title: "Harness bad file",
+          participants: [peer],
+          projectDir: notADir,
+        }),
+      ),
+    );
+
+    const attachGroup = createChat("Harness project attach group", [0, peer]);
+    await callTeamTool(sendMessageTool, "harness-project-attach-a", {
+      senderEmployeeId: 0,
+      chatId: attachGroup.id,
+      content: "project folder attached",
+      attachments: [projectA],
+      notify: null,
+    });
+    const attached = listMessages(attachGroup.id).at(-1)?.attachments ?? [];
+    check(
+      "imb_send_message attaches a directory as a folder attachment",
+      attached.length === 1 &&
+        attached[0].kind === "folder" &&
+        attached[0].path === projectA &&
+        attached[0].name === "project-a" &&
+        attached[0].size === 0 &&
+        attached[0].type === "folder",
+      JSON.stringify(attached),
+    );
+    check(
+      "that folder attachment is consumed as the chat's project folder",
+      JSON.stringify(resolveProjectDirs(attachGroup.id)) ===
+        JSON.stringify([projectA]),
+      JSON.stringify(resolveProjectDirs(attachGroup.id)),
+    );
+    await callTeamTool(sendMessageTool, "harness-project-attach-b", {
+      senderEmployeeId: 0,
+      chatId: attachGroup.id,
+      content: "newer project folder",
+      attachments: [projectB],
+      notify: null,
+    });
+    check(
+      "a newer assistant folder attachment replaces the earlier one",
+      JSON.stringify(resolveProjectDirs(attachGroup.id)) ===
+        JSON.stringify([projectB]),
+      JSON.stringify(resolveProjectDirs(attachGroup.id)),
+    );
+    const peerTools = createTeamToolDefinitions({
+      env: { rootDir: tmpdir() },
+      employeeId: peer,
+      chatId: attachGroup.id,
+    });
+    const peerSend = peerTools.find(
+      (candidate) => candidate.name === "imb_send_message",
+    );
+    if (!peerSend)
+      throw new Error("the participant tool set lacks imb_send_message");
+    await callTeamTool(peerSend, "harness-project-attach-peer", {
+      senderEmployeeId: peer,
+      chatId: attachGroup.id,
+      content: "my output folder",
+      attachments: [projectC],
+      notify: null,
+    });
+    check(
+      "a participant's newer folder attachment does not redesignate the project",
+      JSON.stringify(resolveProjectDirs(attachGroup.id)) ===
+        JSON.stringify([projectB]),
+      JSON.stringify(resolveProjectDirs(attachGroup.id)),
+    );
+    check(
+      "imb_send_message still rejects a missing attachment path",
+      await rejects(() =>
+        callTeamTool(sendMessageTool, "harness-project-attach-missing", {
+          senderEmployeeId: 0,
+          chatId: attachGroup.id,
+          content: "missing",
+          attachments: [join(root, "missing-attachment")],
+          notify: null,
+        }),
+      ),
+    );
+    const plainFile = join(root, "note.txt");
+    writeFileSync(plainFile, "hello\n");
+    await callTeamTool(sendMessageTool, "harness-project-attach-file", {
+      senderEmployeeId: 0,
+      chatId: attachGroup.id,
+      content: "a file",
+      attachments: [plainFile],
+      notify: null,
+    });
+    const fileAttached = listMessages(attachGroup.id).at(-1)?.attachments ?? [];
+    check(
+      "imb_send_message keeps attaching a regular file as before",
+      fileAttached.length === 1 &&
+        fileAttached[0].path === plainFile &&
+        fileAttached[0].kind === undefined &&
+        fileAttached[0].type === "text/plain",
+      JSON.stringify(fileAttached),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function requireChatId(value: number | undefined): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
     throw new Error(`imb_create_chat returned no usable chat id: ${value}`);

@@ -268,6 +268,14 @@ const MIGRATIONS: Array<(db: Database) => void> = [
         ON messages(id) WHERE kind = 'interrupted';
     `);
   },
+  // 12 — the project folder a conversation works on (task groups get it from
+  // the assistant via `imb_create_chat`). Absolute directory path, NULL for
+  // chats without one; the project-level `AGENTS.md` loader reads it.
+  (db) => {
+    db.exec(`
+      ALTER TABLE chats ADD COLUMN project_dir TEXT;
+    `);
+  },
 ];
 
 export function migrate(db: Database): void {

@@ -32,6 +32,12 @@ export interface Chat {
    * notification and no notification sound.
    */
   muted: boolean;
+  /**
+   * Absolute project-folder path this conversation works on (the project-level
+   * `AGENTS.md` loader reads it), or null when none is set. Normalized through
+   * `realpath`; see `normalizeProjectDir` in `db/chats.ts`.
+   */
+  projectDir: string | null;
 }
 
 /** List item of the chat module: chat + derived last-message preview. */
@@ -71,6 +77,7 @@ export interface ChatRow {
   source: string | null;
   pinned: number;
   muted: number;
+  project_dir: string | null;
 }
 
 /**

@@ -1,6 +1,7 @@
 import { buildChatPreview } from "@shared/chat-preview";
 import { PREVIEW_SKIP_KINDS } from "@shared/constants/messages";
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from "@shared/constants/paged";
+import { MAX_PROJECT_FOLDER_PATH_LENGTH } from "@shared/constants/projects";
 import type {
   Chat,
   ChatParticipantUpdate,
@@ -11,6 +12,8 @@ import type {
   PageQuery,
   PageResult,
 } from "@shared/types";
+import { realpathSync, statSync } from "fs";
+import { isAbsolute } from "path";
 import { getDB } from "./index";
 import { parseNumberArray, stringifyArray } from "./json";
 import {
@@ -89,7 +92,7 @@ export function getRootChatId(chatId: number): number {
  * must pass `PREVIEW_SKIP_KINDS` **first** in its parameter list.
  */
 const CHAT_SUMMARY_SELECT = `SELECT c.id, c.title, c.participants, c.unread, c.created_at, c.from_chat_id,
-        c.direct_employee_id, c.pinned, c.muted, c.source, c.last_message_at,
+        c.direct_employee_id, c.pinned, c.muted, c.project_dir, c.source, c.last_message_at,
         m.kind AS last_kind, m.content AS last_content, m.steps AS last_steps,
         m.attachments AS last_attachments, m.comments AS last_comments,
         m.image_status AS last_image_status, m.created_at AS last_at
@@ -300,6 +303,12 @@ export interface CreateChatOptions {
   sourceSession?: string | null;
   /** Per-conversation reply credential (e.g. iLink `context_token`). */
   sourceContext?: string | null;
+  /**
+   * Absolute project folder this conversation works on. Normalized via
+   * `normalizeProjectDir`; anything invalid is stored as null rather than
+   * blocking conversation creation.
+   */
+  projectDir?: string | null;
 }
 
 /**
@@ -357,6 +366,7 @@ export function createChat(
     safeSource !== null && typeof options.sourceContext === "string"
       ? options.sourceContext
       : null;
+  const safeProjectDir = normalizeProjectDir(options.projectDir);
 
   // Guard against `lastInsertRowid` ever handing out our reserved-ish
   // sequence unexpectedly: chats start at 1 (assistant id 0 lives elsewhere).
@@ -365,14 +375,15 @@ export function createChat(
   // sorts to the top of the recency-ordered list.
   const result = db
     .prepare(
-      "INSERT INTO chats (title, participants, from_chat_id, direct_employee_id, source, source_session, source_context, created_at, last_message_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO chats (title, participants, from_chat_id, direct_employee_id, project_dir, source, source_session, source_context, created_at, last_message_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .run(
       safeTitle,
       stringifyArray(unique),
       safeFrom,
       directEmployeeId,
+      safeProjectDir,
       safeSource,
       safeSession,
       safeContext,
@@ -507,7 +518,32 @@ function toChat(row: ChatRow): Chat {
     source: normalizeSource(row.source),
     pinned: (row.pinned ?? 0) === 1,
     muted: (row.muted ?? 0) === 1,
+    projectDir: row.project_dir ?? null,
   };
+}
+
+/**
+ * Normalize a project-folder path: an absolute path to an existing directory,
+ * resolved through `realpath` so dedupe and context-file exclusion compare the
+ * same canonical string. Anything else (non-string, relative, missing, a file,
+ * too long) yields null.
+ */
+export function normalizeProjectDir(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_PROJECT_FOLDER_PATH_LENGTH ||
+    !isAbsolute(trimmed)
+  ) {
+    return null;
+  }
+  try {
+    const resolved = realpathSync(trimmed);
+    return statSync(resolved).isDirectory() ? resolved : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Coerce a stored `source` string to a known platform, else null. */

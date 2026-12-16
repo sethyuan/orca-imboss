@@ -12,6 +12,7 @@ import {
 } from "@shared/constants/attachments";
 import { ASSISTANT_ID } from "@shared/constants/employees";
 import { IMAGE_GENERATION_ENABLED } from "@shared/constants/image-gen";
+import { MAX_PROJECT_FOLDER_PATH_LENGTH } from "@shared/constants/projects";
 import { READ_CHAT_PROMPT } from "@shared/constants/prompts";
 import { t } from "@shared/l10n";
 import type {
@@ -28,8 +29,9 @@ import type {
   MessageStep,
   TeamToolOptions,
 } from "@shared/types";
+import { statSync } from "fs";
 import { stat } from "fs/promises";
-import { basename, extname, resolve } from "path";
+import { basename, extname, isAbsolute, resolve } from "path";
 import { Type } from "typebox";
 import * as cron from "../cron";
 import { getDB } from "../db";
@@ -132,7 +134,7 @@ function mimeByExtension(path: string): string {
   return MIME_BY_EXT[ext] ?? "application/octet-stream";
 }
 
-/** Resolve file paths → attachment metadata (name/size/type/path); no previews. */
+/** Resolve file/directory paths → attachment metadata (name/size/type/path); no previews. */
 async function resolveAttachments(
   paths: string[] | undefined,
 ): Promise<MessageAttachment[] | undefined> {
@@ -148,7 +150,23 @@ async function resolveAttachments(
     } catch {
       throw new Error(`Attachment file not found: ${path}`);
     }
-    if (!stats.isFile()) throw new Error(`Attachment is not a file: ${path}`);
+    const resolved = resolve(path);
+    if (stats.isDirectory()) {
+      // A directory is attached by absolute path only (kind `folder`, mirrors
+      // the composer's folder attachment): no bytes copied, size 0 — the model
+      // reads it in place with its filesystem tools.
+      result.push({
+        name: basename(resolved) || resolved,
+        size: 0,
+        type: "folder",
+        path: resolved,
+        kind: "folder",
+      });
+      continue;
+    }
+    if (!stats.isFile()) {
+      throw new Error(`Attachment is neither a file nor a directory: ${path}`);
+    }
     if (stats.size > MAX_ATTACHMENT_BYTES) {
       throw new Error("Attachment is too large.");
     }
@@ -158,10 +176,40 @@ async function resolveAttachments(
       type: mimeByExtension(path),
       // Store an absolute path (matching how `stat` resolved it) so the file
       // can later be revealed in the OS file manager.
-      path: resolve(path),
+      path: resolved,
     });
   }
   return result;
+}
+
+/**
+ * Validate an `imb_create_chat` `projectDir` argument: an absolute path to an
+ * existing directory. Throws with an actionable message on anything else;
+ * `undefined`/blank means "no project folder".
+ */
+function assertProjectDirArg(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") {
+    throw new Error("`projectDir` must be an absolute directory path.");
+  }
+  const dir = value.trim();
+  if (dir.length === 0) return undefined;
+  if (dir.length > MAX_PROJECT_FOLDER_PATH_LENGTH) {
+    throw new Error("`projectDir` is too long.");
+  }
+  if (!isAbsolute(dir)) {
+    throw new Error("`projectDir` must be an absolute path.");
+  }
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(dir);
+  } catch {
+    throw new Error(`Project folder does not exist: ${dir}`);
+  }
+  if (!stats.isDirectory()) {
+    throw new Error(`Project folder is not a directory: ${dir}`);
+  }
+  return dir;
 }
 
 /**
@@ -437,10 +485,13 @@ function toMessageBrief(message: Message): MessageBrief {
       type: attachment.type,
       ...(attachment.path ? { path: attachment.path } : {}),
       // A conversation attachment is a reference: forward its id so the reader
-      // can `imb_read_chat` it in full (`full: true`).
+      // can `imb_read_chat` it in full (`full: true`). A folder is a location
+      // too, not a file to open — keep its kind visible to the reader.
       ...(attachment.kind === "chat" && typeof attachment.chatId === "number"
         ? { kind: "chat" as const, chatId: attachment.chatId }
-        : {}),
+        : attachment.kind === "folder"
+          ? { kind: "folder" as const }
+          : {}),
     }));
     if (
       message.attachmentsTotal !== null &&
@@ -684,6 +735,7 @@ function createChatTool(
       "Create a new chat with the given title and employee participants, initializing one persistent agent session per employee participant " +
       "(the assistant orchestrates from its own root-chat session and gets no session here). " +
       "The assistant always joins, and the chat that spawned this one is linked as `from_chat_id`. " +
+      "Pass `projectDir` when the boss attached a project folder for this task so the team's sessions load that folder's AGENTS.md. " +
       "A join notice listing every participant with their role is posted into the new chat. " +
       "Participants are NOT notified or started automatically — assign their work afterwards with `imb_send_message`, " +
       "passing their ids in `notify` to wake them.",
@@ -695,13 +747,25 @@ function createChatTool(
         description: "Descriptive title for the new chat.",
       }),
       participants: Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1 }),
+      projectDir: Type.Optional(
+        Type.String({
+          minLength: 1,
+          maxLength: MAX_PROJECT_FOLDER_PATH_LENGTH,
+          description:
+            "Absolute path of the project folder the boss assigned this task to (the `[folder]` line of the " +
+            "boss's `[Attachments]` block), if any. Every session in the new chat automatically loads the " +
+            "AGENTS.md of that folder (if present). Must be an existing directory.",
+        }),
+      ),
     }),
     execute: async (_toolCallId, params) => {
       const input = params as {
         title: string;
         participants: number[];
+        projectDir?: string;
       };
       for (const pid of input.participants) assertActiveEmployee(pid);
+      const projectDir = assertProjectDirArg(input.projectDir);
 
       // The spawning chat must exist so the new chat can link back to it.
       // Validate before committing anything so a bad id never half-creates a
@@ -721,6 +785,7 @@ function createChatTool(
       const { chat, sessionRecords } = db.transaction(() => {
         const chat = dbChats.createChat(input.title, participants, {
           fromChatId: callingChatId,
+          projectDir,
         });
         return {
           chat,
@@ -764,6 +829,7 @@ function createChatTool(
       return toolResult({
         chatId: chat.id,
         participants: chat.participants,
+        ...(chat.projectDir !== null ? { projectDir: chat.projectDir } : {}),
       });
     },
   };
@@ -912,9 +978,10 @@ function sendMessageTool(env: AgentEnvironment): AnyPiTool {
     name: "imb_send_message",
     label: "Send message",
     description:
-      "Send a message into a chat as one of the active participants, with optional file-path attachments " +
+      "Send a message into a chat as one of the active participants, with optional file/folder-path attachments " +
       "(at most 5; pass `attachmentTotal` when more files were produced) and notifications to other " +
-      "participants. `kind` is `text` (the default) or `report` to report a finished task's result. " +
+      "participants. A directory path is attached as a folder attachment (kind `folder`, absolute path only — " +
+      "mirrors choosing a folder in the UI). `kind` is `text` (the default) or `report` to report a finished task's result. " +
       "`notify` is required: pass the ids of the participants that must be woken, or `null` when nobody " +
       "should be woken. `alert` is optional: a `report` already raises an OS notification for the boss " +
       "(its text is taken from `content`), and `alert` replaces that text or alerts him about any other " +
@@ -928,7 +995,12 @@ function sendMessageTool(env: AgentEnvironment): AnyPiTool {
       ),
       content: Type.String({ minLength: 1, maxLength: 100000 }),
       attachments: Type.Optional(
-        Type.Array(Type.String(), { maxItems: MAX_TOOL_ATTACHMENTS }),
+        Type.Array(Type.String(), {
+          maxItems: MAX_TOOL_ATTACHMENTS,
+          description:
+            "Absolute paths of files or directories to attach. A directory becomes a folder attachment " +
+            "(kind `folder`, absolute path only), the same shape a folder chosen in the UI produces.",
+        }),
       ),
       attachmentTotal: Type.Optional(
         Type.Integer({ minimum: 0, maximum: MAX_ATTACHMENT_TOTAL }),

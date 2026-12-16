@@ -47,6 +47,11 @@ import { buildEmployeeSystemPrompt } from "./employee-prompt";
 import { INTERRUPT_MARKER } from "./interrupt-marker";
 import { toMcpServerEntries } from "./mcp";
 import { getModelRuntime, resolveModel } from "./model-runtime";
+import {
+  canonicalPath,
+  readProjectContextFiles,
+  resolveProjectDirs,
+} from "./project-context";
 import { planQueueRevoke, planSteerRevoke } from "./steer-records";
 import { loadPiSdk, type PiSdk } from "./pi-sdk";
 import { listSkills } from "./skills";
@@ -138,7 +143,7 @@ interface SessionSpec {
   skills: Array<{ name: string; description: string | null }>;
   /** `employee.skills` — the per-employee skill filter, sorted. */
   employeeSkills: string[];
-  /** Agent-root context files with content hashes, sorted by path. */
+  /** Context files (agent-root + project AGENTS.md) with content hashes, sorted by path. */
   contextFiles: Array<{ path: string; contentHash: string }>;
   cwd: string;
 }
@@ -149,6 +154,8 @@ interface ComposedSession {
   modelRuntime: ModelRuntime;
   /** Effective servers (with row ids) to connect for the session. */
   mcpServers: McpServer[];
+  /** Project-level instruction files appended to the agent-root ones. */
+  projectContextFiles: Array<{ path: string; content: string }>;
 }
 
 export class AgentSession {
@@ -494,7 +501,12 @@ export class AgentSession {
       a.localeCompare(b),
     );
 
-    const contextFiles = loadAgentContextFiles(pi, cwd, agentRoot)
+    const agentContextFiles = loadAgentContextFiles(pi, cwd, agentRoot);
+    const projectContextFiles = readProjectContextFiles(
+      resolveProjectDirs(this.context.chatId),
+      new Set(agentContextFiles.map((file) => canonicalPath(file.path))),
+    );
+    const contextFiles = [...agentContextFiles, ...projectContextFiles]
       .map((file) => ({
         path: file.path,
         contentHash: sha256(file.content),
@@ -529,7 +541,7 @@ export class AgentSession {
       contextFiles,
       cwd,
     };
-    return { spec, model, modelRuntime, mcpServers };
+    return { spec, model, modelRuntime, mcpServers, projectContextFiles };
   }
 
   /** Build a fresh Pi session from a composed spec. */
@@ -663,10 +675,12 @@ export class AgentSession {
 
     // Anchor `<project_context>` to the app's `~/.imboss/agent` dir only,
     // dropping any ancestor AGENTS.md files outside it (decision 5), and
-    // filter the global installed skills down to the employee's selection
-    // (empty selection ⇒ no `[skills]` block). The assistant (id 0) may also
-    // select user-installed skills like any employee; its code-shipped
-    // built-in skills are always forced in on top of that selection.
+    // append the project folder's AGENTS.md (if any) after those agent-root
+    // files — the project is the more specific instruction set. Filter the
+    // global installed skills down to the employee's selection (empty
+    // selection ⇒ no `[skills]` block). The assistant (id 0) may also select
+    // user-installed skills like any employee; its code-shipped built-in skills
+    // are always forced in on top of that selection.
     const selectedSkills = new Set(spec.employeeSkills);
     const builtinSkills = spec.isAssistant
       ? new Set<string>(BUILTIN_SKILL_NAMES)
@@ -675,13 +689,17 @@ export class AgentSession {
     // normal path, this is a defensive no-op when they are already current.
     if (spec.isAssistant) materializeBuiltinSkills();
 
+    const projectContextFiles = composed.projectContextFiles;
     const resourceLoader = new pi.DefaultResourceLoader({
       cwd,
       agentDir: this.env.rootDir,
       settingsManager,
       systemPromptOverride,
       agentsFilesOverride: (base) => ({
-        agentsFiles: filterAgentContextFiles(base.agentsFiles, getAgentRoot()),
+        agentsFiles: [
+          ...filterAgentContextFiles(base.agentsFiles, getAgentRoot()),
+          ...projectContextFiles,
+        ],
       }),
       skillsOverride: (base) => ({
         skills: base.skills.filter(
@@ -792,7 +810,9 @@ function sortValue(value: unknown): unknown {
 
 /**
  * Load context files the SDK would include and keep only those under the
- * app's agent root (mirrors the loader's `agentsFilesOverride`).
+ * app's agent root (the agent-root part of the loader's `agentsFilesOverride`;
+ * the project-level files are appended separately from the chat's project
+ * folder).
  */
 function loadAgentContextFiles(
   pi: PiSdk,

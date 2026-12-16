@@ -4,6 +4,7 @@ import {
   MAX_ATTACHMENT_TOTAL,
   MAX_USER_ATTACHMENTS,
 } from "@shared/constants/attachments";
+import { ASSISTANT_ID } from "@shared/constants/employees";
 import type {
   AppendMessageOptions,
   ImageGenStatus,
@@ -271,6 +272,37 @@ export function listAttachedChatIds(chatId: number): number[] {
     }
   }
   return [...ids];
+}
+
+/**
+ * Folder-attachment paths of the newest designation message in a chat: the
+ * latest boss (null-sender) or assistant message that carries any folder
+ * attachment, in attachment order. Used as the chat's project-folder fallback
+ * when no explicit `project_dir` is set; empty when the chat never had one.
+ *
+ * Employee messages are deliberately excluded: only the boss picks the project
+ * folder, and the assistant relays it.
+ */
+export function listLatestFolderAttachmentPaths(chatId: number): string[] {
+  const rows = getDB()
+    .prepare(
+      "SELECT attachments FROM messages WHERE chat_id = ? " +
+        "AND (sender_employee_id IS NULL OR sender_employee_id = ?) " +
+        "AND attachments IS NOT NULL ORDER BY id DESC",
+    )
+    .all(chatId, ASSISTANT_ID) as { attachments: string | null }[];
+  for (const row of rows) {
+    const paths = (parseAttachments(row.attachments) ?? []).flatMap(
+      (attachment) =>
+        attachment.kind === "folder" &&
+        typeof attachment.path === "string" &&
+        attachment.path.length > 0
+          ? [attachment.path]
+          : [],
+    );
+    if (paths.length > 0) return paths;
+  }
+  return [];
 }
 
 /**

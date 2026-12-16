@@ -20,6 +20,8 @@ export interface MockModel {
   readonly port: number;
   /** Requests seen so far (diagnostics only). */
   readonly requests: number;
+  /** Raw JSON bodies of every `/chat/completions` request, in arrival order. */
+  readonly requestBodies: readonly string[];
   close(): Promise<void>;
 }
 
@@ -33,15 +35,18 @@ interface RunningServer {
   server: Server;
   port: number;
   requests: number;
+  bodies: string[];
 }
 
 function startServer(options: MockModelOptions): Promise<RunningServer> {
   const tokens = options.tokens ?? 90;
   const delayMs = options.delayMs ?? 200;
   let requests = 0;
+  const bodies: string[] = [];
 
   const server = createServer((request, response) => {
-    request.on("data", () => undefined);
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
       const url = request.url ?? "";
       if (request.method === "GET" && url.startsWith("/v1/models")) {
@@ -60,6 +65,7 @@ function startServer(options: MockModelOptions): Promise<RunningServer> {
         return;
       }
       requests += 1;
+      bodies.push(Buffer.concat(chunks).toString("utf8"));
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -96,7 +102,7 @@ function startServer(options: MockModelOptions): Promise<RunningServer> {
       const address = server.address();
       const port =
         typeof address === "object" && address !== null ? address.port : 0;
-      resolve({ server, port, requests });
+      resolve({ server, port, requests, bodies });
     });
   });
 }
@@ -109,6 +115,9 @@ export async function startMockModel(
     port: running.port,
     get requests(): number {
       return running.requests;
+    },
+    get requestBodies(): readonly string[] {
+      return running.bodies;
     },
     async close(): Promise<void> {
       await new Promise<void>((resolve) => {
