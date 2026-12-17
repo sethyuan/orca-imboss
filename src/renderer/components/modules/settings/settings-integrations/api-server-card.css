@@ -1,0 +1,31 @@
+.imb-api-server-token {
+  display: flex;
+  align-items: center;
+  gap: var(--imb-space-2);
+  flex-wrap: wrap;
+}
+
+.imb-api-server-example {
+  display: block;
+  padding: 6px 8px;
+  border-radius: var(--imb-radius-sm);
+  background: color-mix(in oklch, var(--imb-muted) 10%, transparent);
+  font-family: var(
+    --imb-font-mono,
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace
+  );
+  font-size: var(--imb-text-xs);
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+
+.imb-api-server-confirm {
+  margin: 0;
+  color: var(--imb-text);
+  font-size: var(--imb-text-sm);
+  line-height: 1.5;
+}

@@ -22,6 +22,17 @@ export function createMapBinder(target: Map<string, Handler>): Binder {
   };
 }
 
+/**
+ * Register the same channel implementation with several binders at once — how
+ * the desktop's local mode exposes the table over Electron IPC *and* keeps a
+ * `channel → handler` map for the HTTP API server to dispatch to.
+ */
+export function combineBinders(...binders: Binder[]): Binder {
+  return (channel, handler) => {
+    for (const bind of binders) bind(channel, handler);
+  };
+}
+
 /** Record the channel names only (the client's proxy table). */
 export function createCollectBinder(target: Set<string>): Binder {
   return (channel) => {

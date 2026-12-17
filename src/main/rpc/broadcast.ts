@@ -6,8 +6,9 @@
  *
  * - desktop (local mode *and* the desktop shell of a remote setup): the main
  *   window's `webContents` (see `src/main/desktop/broadcast.ts`),
- * - remote backend: every subscribed gRPC client (see
- *   `src/main/server/subscribers.ts`).
+ * - remote backend: every subscribed gRPC client (see `src/main/server/subscribers.ts`).
+ * - local HTTP API server: its SSE connections (`src/main/api-server/events.ts`),
+ *   installed with `addEventSink` so it rides alongside the host's own sink.
  *
  * This module is Electron-free on purpose: `src/main/db/**` and
  * `src/main/agent/**` broadcast, and the server bundle must not pull Electron
@@ -22,9 +23,24 @@ let broadcaster: EventBroadcaster = () => {
   // No host installed yet (or none at all): drop the event.
 };
 
+/** Extra sinks (the HTTP API's SSE clients), installed for the process lifetime. */
+const sinks = new Set<EventBroadcaster>();
+
 /** Install the host's sink. Called once per process at startup. */
 export function setEventBroadcaster(next: EventBroadcaster): void {
   broadcaster = next;
+}
+
+/**
+ * Register an additional sink next to the host's. Returns its disposer, so a
+ * surface that is turned off again (the API server toggled in Settings) stops
+ * receiving events — a sink stays in the set only while it is wanted.
+ */
+export function addEventSink(sink: EventBroadcaster): () => void {
+  sinks.add(sink);
+  return () => {
+    sinks.delete(sink);
+  };
 }
 
 /**
@@ -34,4 +50,15 @@ export function setEventBroadcaster(next: EventBroadcaster): void {
  */
 export function sendToRenderer(channel: string, payload?: unknown): void {
   broadcaster(channel, payload);
+  for (const sink of sinks) {
+    try {
+      sink(channel, payload);
+    } catch (error) {
+      // A broken extra sink must never break the host's own delivery.
+      console.error(
+        "[broadcast] event sink failed:",
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
 }

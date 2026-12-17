@@ -2,6 +2,7 @@ import { imageMimeForPath } from "@shared/image-attachments";
 import { ipcMain } from "electron";
 import { setRemoteIncompatibility } from "../app-mode";
 
+import { installApiServer } from "../api-server";
 import { installDesktopBroadcaster } from "../desktop/broadcast";
 import { installLocalSettingsStore } from "../desktop/local-settings";
 import { installDesktopPlatform } from "../desktop/platform";
@@ -135,6 +136,14 @@ export async function startRemoteShell(options: RemoteOptions): Promise<void> {
   initWindowShortcut();
   initUpdater();
 
+  // The local HTTP API server: its listener belongs to this machine (mini apps
+  // are loopback pages here), while every route reaches the data folder through
+  // this shell's gRPC client — the same client the renderer uses.
+  void installApiServer({
+    invoke: (channel, args) => client.invoke(channel, args),
+    appVersion: APP_VERSION,
+  });
+
   // A failed subscription is not fatal (every request is independent), but the
   // user should see *why* nothing refreshes.
   void client
@@ -207,7 +216,11 @@ function dialogProxies(client: RemoteClient): Record<string, Handler> {
     // Reveal: bytes must come here first — the file lives on the backend, and a
     // headless server has no file manager to open it in. Fetched into the OS temp
     // folder under a per-file directory so repeated reveals cannot collide.
-    "messages:revealAttachment": async (_ctx, messageId: unknown, index: unknown) => {
+    "messages:revealAttachment": async (
+      _ctx,
+      messageId: unknown,
+      index: unknown,
+    ) => {
       const record = (await client.invoke("messages:attachmentFile", [
         messageId,
         index,
@@ -225,7 +238,10 @@ function dialogProxies(client: RemoteClient): Record<string, Handler> {
       }
 
       const dir = join(tmpdir(), "imboss-attachments", String(messageId));
-      const target = join(dir, `${index}-${sanitizeName(record.name ?? "file")}`);
+      const target = join(
+        dir,
+        `${index}-${sanitizeName(record.name ?? "file")}`,
+      );
       await client.downloadToFile(remotePath, target);
       const opened = await getRevealer().openPath(target);
       if (opened) throw new Error(opened);
@@ -279,9 +295,11 @@ async function stageLocalFile(
   client: RemoteClient,
   localPath: string,
 ): Promise<{ path: string }> {
-  const staged = await client.uploadFile("files:stageUpload", [
-    basename(localPath),
-  ], localPath);
+  const staged = await client.uploadFile(
+    "files:stageUpload",
+    [basename(localPath)],
+    localPath,
+  );
   const record = (staged ?? {}) as { path?: unknown };
   if (typeof record.path !== "string" || record.path.length === 0) {
     throw new Error("The backend did not accept the uploaded file.");

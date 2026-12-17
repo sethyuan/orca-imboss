@@ -69,8 +69,24 @@ import {
   formatAnswerPrompt,
   isAnswerPrompt,
 } from "../../src/main/agent/ask-answer-prompt";
-import { readSessionActivity } from "../../src/main/agent/session-queue";
+import {
+  disposeAll,
+  readSessionActivity,
+} from "../../src/main/agent/session-queue";
+import { createLocalInvoker } from "../../src/main/api-server";
+import {
+  loadApiServerConfig,
+  resolveApiListen,
+  saveApiServerConfig,
+  validateApiToken,
+} from "../../src/main/api-server/config";
+import { startApiServer } from "../../src/main/api-server/server";
+import {
+  readApiFragment,
+  withApiFragment,
+} from "../../src/shared/api-server-bridge";
 import { createEmployee } from "../../src/main/db/employees";
+import { deleteMessage } from "../../src/main/db/messages";
 import { normalizeRefName, wrapRefName } from "../../src/shared/ref-names";
 import {
   createChat,
@@ -288,6 +304,9 @@ async function main(): Promise<void> {
       }
       if (suite === "all" || suite === "transfer") {
         await runTransferSuite(handlers, server.address, dataRoot);
+      }
+      if (suite === "all" || suite === "api") {
+        await runApiSuite(handlers, dataRoot);
       }
     } finally {
       await server.close();
@@ -3370,13 +3389,14 @@ function toolResultJson(result: ToolResult): unknown {
   return JSON.parse(text ?? "{}") as unknown;
 }
 
-function readSuite(): "all" | "handlers" | "events" | "transfer" {
+function readSuite(): "all" | "handlers" | "events" | "transfer" | "api" {
   const value = process.argv[process.argv.indexOf("--suite") + 1];
   if (process.argv.includes("--suite")) {
     if (
       value === "handlers" ||
       value === "events" ||
       value === "transfer" ||
+      value === "api" ||
       value === "all"
     ) {
       return value;
@@ -3449,6 +3469,620 @@ const READ_CASES: { channel: string; args: unknown[] }[] = [
   { channel: "chats:rootId", args: [1] },
   { channel: "spend:report", args: ["all"] },
 ];
+
+/* ------------------------------------------------------------------ */
+/* api suite: the local HTTP API server                                */
+/* ------------------------------------------------------------------ */
+
+interface SseFrame {
+  event: string;
+  data: unknown;
+}
+
+interface SseStream {
+  next(timeoutMs?: number): Promise<SseFrame | null>;
+  close(): void;
+}
+
+/** Open an SSE endpoint and expose its frames as a queue. */
+async function openSse(
+  url: string,
+  headers: Record<string, string>,
+): Promise<SseStream> {
+  const controller = new AbortController();
+  const res = await fetch(url, { headers, signal: controller.signal });
+  if (res.status !== 200 || res.body === null) {
+    throw new Error(`SSE open failed: ${res.status}`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const frames: SseFrame[] = [];
+  let buffer = "";
+  let waiters: Array<(frame: SseFrame | null) => void> = [];
+  let closed = false;
+
+  const pump = (async () => {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let index = buffer.indexOf("\n\n");
+        while (index >= 0) {
+          const raw = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          index = buffer.indexOf("\n\n");
+          let event = "message";
+          let data = "";
+          for (const line of raw.split("\n")) {
+            if (line.startsWith(":")) continue;
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            if (line.startsWith("data:")) data += line.slice(5).trim();
+          }
+          if (data.length === 0) continue;
+          const frame: SseFrame = { event, data: JSON.parse(data) };
+          const waiter = waiters.shift();
+          if (waiter) waiter(frame);
+          else frames.push(frame);
+        }
+      }
+    } catch {
+      // Aborted by close().
+    }
+    closed = true;
+    for (const waiter of waiters) waiter(null);
+    waiters = [];
+  })();
+  void pump;
+
+  return {
+    next(timeoutMs = 4000) {
+      const queued = frames.shift();
+      if (queued) return Promise.resolve(queued);
+      if (closed) return Promise.resolve(null);
+      return new Promise<SseFrame | null>((resolve) => {
+        const timer = setTimeout(() => resolve(null), timeoutMs);
+        waiters.push((frame) => {
+          clearTimeout(timer);
+          resolve(frame);
+        });
+      });
+    },
+    close() {
+      controller.abort();
+    },
+  };
+}
+
+async function runApiSuite(
+  handlers: Map<string, Handler>,
+  _dataRoot: string,
+): Promise<void> {
+  console.log("\n--- api: HTTP routes, auth, CORS, SSE ---");
+  const token = "harness-http-api-token-0123456789";
+  const api = await startApiServer({
+    listen: "127.0.0.1:0",
+    token,
+    invoke: createLocalInvoker(handlers),
+    appVersion: APP_VERSION,
+  });
+  const root = `http://${api.address}`;
+  const base = `${root}/api/v1`;
+
+  interface Reply {
+    status: number;
+    headers: Headers;
+    body: any;
+  }
+  const call = async (
+    method: string,
+    path: string,
+    options: {
+      body?: unknown;
+      headers?: Record<string, string>;
+      token?: string | null;
+    } = {},
+  ): Promise<Reply> => {
+    const headers: Record<string, string> = { ...(options.headers ?? {}) };
+    const auth = options.token === undefined ? token : options.token;
+    if (auth !== null) headers["authorization"] = `Bearer ${auth}`;
+    let body: string | undefined;
+    if (options.body !== undefined) {
+      headers["content-type"] ??= "application/json";
+      body =
+        typeof options.body === "string"
+          ? options.body
+          : JSON.stringify(options.body);
+    }
+    const res = await fetch(`${base}${path}`, { method, headers, body });
+    let parsed: unknown = null;
+    if (
+      (res.headers.get("content-type") ?? "").startsWith("application/json")
+    ) {
+      parsed = await res.json();
+    }
+    return { status: res.status, headers: res.headers, body: parsed };
+  };
+
+  /** The reference path: call a channel directly against the same table. */
+  const direct = async (channel: string, ...args: unknown[]): Promise<any> => {
+    const handler = handlers.get(channel);
+    if (!handler) throw new Error(`missing handler ${channel}`);
+    return await handler(referenceContext(), ...args);
+  };
+
+  try {
+    // ── auth ────────────────────────────────────────────────────────────
+    const noToken = await call("GET", "/info", { token: null });
+    check(
+      "a request without a token is 401 + WWW-Authenticate",
+      noToken.status === 401 &&
+        noToken.headers.get("www-authenticate") === "Bearer" &&
+        noToken.body?.error?.type === "unauthorized",
+      String(noToken.status),
+    );
+    const wrongToken = await call("GET", "/info", { token: "nope-nope-nope" });
+    check("a wrong token is 401", wrongToken.status === 401);
+    const queryTokenRejected = await call(
+      "GET",
+      `/info?token=${encodeURIComponent(token)}`,
+      { token: null },
+    );
+    check(
+      "?token= is refused on a non-SSE route",
+      queryTokenRejected.status === 401,
+      String(queryTokenRejected.status),
+    );
+
+    // ── CORS ────────────────────────────────────────────────────────────
+    const preflight = await fetch(`${base}/chats`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "http://127.0.0.1:5173",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "authorization, content-type",
+      },
+    });
+    check(
+      "a loopback preflight is answered without a token and echoes the origin",
+      preflight.status === 204 &&
+        preflight.headers.get("access-control-allow-origin") ===
+          "http://127.0.0.1:5173" &&
+        (preflight.headers.get("access-control-allow-headers") ?? "")
+          .toLowerCase()
+          .includes("authorization"),
+      `${preflight.status} ${preflight.headers.get("access-control-allow-origin")}`,
+    );
+    const foreign = await fetch(`${base}/info`, {
+      headers: {
+        origin: "http://evil.example",
+        authorization: `Bearer ${token}`,
+      },
+    });
+    check(
+      "a non-loopback origin is not echoed by a loopback listener",
+      foreign.headers.get("access-control-allow-origin") === null,
+      String(foreign.headers.get("access-control-allow-origin")),
+    );
+    check(
+      "CORS never allows credentials",
+      foreign.headers.get("access-control-allow-credentials") === null,
+    );
+
+    // ── info / routing / body rules ─────────────────────────────────────
+    const info = await call("GET", "/info");
+    check(
+      "GET /info reports the API and app versions",
+      info.status === 200 &&
+        info.body?.apiVersion === 1 &&
+        info.body?.appVersion === APP_VERSION,
+      JSON.stringify(info.body),
+    );
+    const missing = await call("GET", "/nope");
+    check(
+      "an unknown path is 404 not_found",
+      missing.status === 404 && missing.body?.error?.type === "not_found",
+      String(missing.status),
+    );
+    const malformed = await call("POST", "/chats", {
+      body: "not json",
+      headers: { "content-type": "application/json" },
+    });
+    check(
+      "a malformed JSON body is 400 invalid_request",
+      malformed.status === 400 &&
+        malformed.body?.error?.type === "invalid_request",
+      `${malformed.status} ${JSON.stringify(malformed.body)}`,
+    );
+    const wrongType = await call("POST", "/chats", {
+      body: "{}",
+      headers: { "content-type": "text/plain" },
+    });
+    check(
+      "a non-JSON content type is 415",
+      wrongType.status === 415,
+      String(wrongType.status),
+    );
+    const tooLarge = await call("POST", "/chats", {
+      body: JSON.stringify({ title: "x".repeat(1024 * 1024 + 64) }),
+    });
+    check(
+      "a body over the cap is 413 payload_too_large",
+      tooLarge.status === 413 &&
+        tooLarge.body?.error?.type === "payload_too_large",
+      String(tooLarge.status),
+    );
+
+    // ── conversations ───────────────────────────────────────────────────
+    const created = await call("POST", "/chats", {
+      body: { title: "HTTP API harness chat", participants: [] },
+    });
+    const chatId = typeof created.body?.id === "number" ? created.body.id : 0;
+    check(
+      "POST /chats creates a conversation (201)",
+      created.status === 201 &&
+        chatId > 0 &&
+        created.body?.title === "HTTP API harness chat",
+      `${created.status} ${JSON.stringify(created.body)}`,
+    );
+
+    const listed = await call("GET", "/chats?limit=200");
+    check(
+      "GET /chats lists it on the first page",
+      listed.status === 200 &&
+        Array.isArray(listed.body?.items) &&
+        listed.body.items.some((item: { id?: number }) => item.id === chatId) &&
+        typeof listed.body?.hasMore === "boolean",
+      JSON.stringify({ status: listed.status, hasMore: listed.body?.hasMore }),
+    );
+    const single = await call("GET", `/chats/${chatId}`);
+    check(
+      "GET /chats/{id} answers with its summary",
+      single.status === 200 && single.body?.id === chatId,
+      String(single.status),
+    );
+    const unknownChat = await call("GET", "/chats/999999");
+    check(
+      "an unknown conversation is 404 not_found",
+      unknownChat.status === 404 &&
+        unknownChat.body?.error?.type === "not_found",
+      String(unknownChat.status),
+    );
+    const badId = await call("GET", "/chats/abc");
+    check(
+      "a non-numeric conversation id is 400 invalid_request",
+      badId.status === 400 && badId.body?.error?.type === "invalid_request",
+      String(badId.status),
+    );
+
+    // tags: replace then merge
+    const tagged = await call("PUT", `/chats/${chatId}/tags`, {
+      body: { tags: ["api", "api", "  "] },
+    });
+    check(
+      "PUT /chats/{id}/tags replaces and normalizes the tags",
+      tagged.status === 200 &&
+        JSON.stringify(tagged.body?.tags) === JSON.stringify(["api"]),
+      JSON.stringify(tagged.body?.tags),
+    );
+    const merged = await call("POST", `/chats/${chatId}/tags`, {
+      body: { tags: ["more"] },
+    });
+    check(
+      "POST /chats/{id}/tags merges into the existing tags",
+      merged.status === 200 &&
+        JSON.stringify(merged.body?.tags) === JSON.stringify(["api", "more"]),
+      JSON.stringify(merged.body?.tags),
+    );
+    const badTags = await call("PUT", `/chats/${chatId}/tags`, {
+      body: { tags: [1, 2] },
+    });
+    check(
+      "a non-string tag list is 400",
+      badTags.status === 400,
+      String(badTags.status),
+    );
+
+    // messages: append through the channel, page through the API
+    await direct("messages:append", chatId, null, "api harness m1");
+    await direct("messages:append", chatId, null, "api harness m2");
+    const all: Array<{ id: number; content: string }> = await direct(
+      "messages:list",
+      chatId,
+    );
+    const firstPage = await call("GET", `/chats/${chatId}/messages?limit=1`);
+    check(
+      "GET /chats/{id}/messages pages forward from the start",
+      firstPage.status === 200 &&
+        firstPage.body?.items?.length === 1 &&
+        firstPage.body.items[0].id === all[0]?.id &&
+        firstPage.body?.hasMore === true &&
+        firstPage.body?.nextCursor === String(all[0]?.id),
+      JSON.stringify({
+        ids: firstPage.body?.items?.map((m: { id: number }) => m.id),
+        cursor: firstPage.body?.nextCursor,
+      }),
+    );
+    const restPage = await call(
+      "GET",
+      `/chats/${chatId}/messages?limit=200&after=${firstPage.body?.nextCursor}`,
+    );
+    check(
+      "the next page continues after the cursor and ends cleanly",
+      restPage.status === 200 &&
+        restPage.body?.items?.length === all.length - 1 &&
+        restPage.body?.hasMore === false &&
+        restPage.body?.nextCursor === null,
+      JSON.stringify({
+        got: restPage.body?.items?.length,
+        expected: all.length - 1,
+        hasMore: restPage.body?.hasMore,
+      }),
+    );
+
+    const sent = await call("POST", `/chats/${chatId}/messages`, {
+      body: { content: "hello from the HTTP API" },
+    });
+    check(
+      "POST /chats/{id}/messages stores a user message (201)",
+      sent.status === 201 &&
+        sent.body?.senderEmployeeId === null &&
+        typeof sent.body?.content === "string" &&
+        sent.body.content.includes("hello from the HTTP API"),
+      `${sent.status} ${JSON.stringify(sent.body)}`,
+    );
+    const emptySend = await call("POST", `/chats/${chatId}/messages`, {
+      body: { content: "   " },
+    });
+    check(
+      "an empty message is 400",
+      emptySend.status === 400,
+      String(emptySend.status),
+    );
+
+    // ── SSE ─────────────────────────────────────────────────────────────
+    const other = await direct("chats:create", "HTTP API harness other", [0]);
+    const otherId: number = other.id;
+
+    const stream = await openSse(`${base}/chats/${chatId}/events`, {
+      authorization: `Bearer ${token}`,
+    });
+    const ready = await stream.next();
+    check(
+      "the SSE stream opens with a ready frame",
+      ready?.event === "ready" &&
+        (ready.data as { apiVersion?: number })?.apiVersion === 1,
+      JSON.stringify(ready),
+    );
+
+    const appendedOther = await direct(
+      "messages:append",
+      otherId,
+      null,
+      "api harness hidden from this stream",
+    );
+    const appended = await direct(
+      "messages:append",
+      chatId,
+      null,
+      "api harness live message",
+    );
+    const liveFrame = await stream.next();
+    check(
+      "a new message arrives as a message event carrying the stored row",
+      liveFrame?.event === "message" &&
+        (liveFrame.data as { id?: number })?.id === appended.id &&
+        (liveFrame.data as { content?: string })?.content ===
+          "api harness live message",
+      JSON.stringify(liveFrame),
+    );
+    check(
+      "a per-conversation stream only sees its own conversation",
+      (liveFrame?.data as { id?: number })?.id !== appendedOther.id,
+    );
+
+    await direct("chats:setTags", chatId, ["api", "more", "live"]);
+    const changedFrame = await stream.next();
+    const changedSummary = (
+      changedFrame?.data as { summary?: { tags?: string[] } }
+    )?.summary;
+    check(
+      "a tag change arrives as chat.changed with the fresh summary",
+      changedFrame?.event === "chat.changed" &&
+        (changedFrame.data as { chatId?: number })?.chatId === chatId &&
+        (changedSummary?.tags ?? []).includes("live"),
+      JSON.stringify(changedFrame),
+    );
+
+    const deletedMessage = deleteMessage(appended.id);
+    const deletedFrame = await stream.next();
+    check(
+      "a withdrawn message arrives as message.deleted",
+      deletedMessage === true &&
+        deletedFrame?.event === "message.deleted" &&
+        (deletedFrame.data as { messageId?: number })?.messageId ===
+          appended.id,
+      JSON.stringify(deletedFrame),
+    );
+    stream.close();
+
+    // EventSource cannot send headers: ?token= is accepted on the SSE routes.
+    const queryStream = await openSse(
+      `${base}/chats/${chatId}/events?token=${encodeURIComponent(token)}`,
+      {},
+    );
+    const queryReady = await queryStream.next();
+    check(
+      "the SSE route also accepts ?token=",
+      queryReady?.event === "ready",
+      JSON.stringify(queryReady),
+    );
+    queryStream.close();
+
+    const streamCap = await openSse(`${base}/events`, {
+      authorization: `Bearer ${token}`,
+    });
+    await streamCap.next();
+    const openStreams: SseStream[] = [streamCap];
+    for (let i = 0; i < 7; i += 1) {
+      const extra = await openSse(`${base}/events`, {
+        authorization: `Bearer ${token}`,
+      });
+      await extra.next();
+      openStreams.push(extra);
+    }
+    const ninth = await fetch(`${base}/events`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const ninthStatus = ninth.status;
+    // A stream that (wrongly) opened must not be left dangling.
+    await ninth.body?.cancel().catch(() => undefined);
+    check(
+      "a ninth concurrent stream is refused with 429",
+      ninthStatus === 429,
+      String(ninthStatus),
+    );
+    for (const open of openStreams) open.close();
+    await sleep(100);
+
+    // ── delete ──────────────────────────────────────────────────────────
+    const removed = await call("DELETE", `/chats/${chatId}`);
+    check(
+      "DELETE /chats/{id} removes it",
+      removed.status === 200 && removed.body?.deleted === true,
+      `${removed.status} ${JSON.stringify(removed.body)}`,
+    );
+    const goneAgain = await call("GET", `/chats/${chatId}`);
+    check("the deleted conversation is gone (404)", goneAgain.status === 404);
+    const tooBigAgain = await call("DELETE", "/chats/999999");
+    check(
+      "deleting an unknown conversation is 404",
+      tooBigAgain.status === 404,
+    );
+  } finally {
+    await api.close();
+    await disposeAll();
+  }
+
+  // ── the mini-app fragment contract ───────────────────────────────────
+  const entry = "http://127.0.0.1:5173/app?id=1#view=chat";
+  const framed = withApiFragment(entry, {
+    origin: "http://127.0.0.1:47811",
+    token: "tok-0123456789",
+  });
+  const parsed = new URL(framed);
+  check(
+    "the API bridge rides in the URL fragment, not the query",
+    parsed.search === "?id=1" &&
+      parsed.hash.includes("imb-api=http%3A%2F%2F127.0.0.1%3A47811") &&
+      parsed.hash.includes("imb-token=tok-0123456789") &&
+      parsed.hash.includes("view=chat"),
+    framed,
+  );
+  check(
+    "readApiFragment round-trips what withApiFragment wrote",
+    JSON.stringify(readApiFragment(parsed.hash)) ===
+      JSON.stringify({
+        origin: "http://127.0.0.1:47811",
+        token: "tok-0123456789",
+      }),
+    JSON.stringify(readApiFragment(parsed.hash)),
+  );
+  check(
+    "withApiFragment leaves the entry alone without a bridge",
+    withApiFragment(entry, null) === entry,
+  );
+  check(
+    "readApiFragment is null when either half is missing",
+    readApiFragment("#imb-api=http%3A%2F%2F127.0.0.1%3A47811") === null &&
+      readApiFragment("") === null,
+  );
+
+  // ── config file rules ────────────────────────────────────────────────
+  check(
+    "resolveApiListen accepts localhost, loopback, wildcard and a free port",
+    resolveApiListen("localhost:47811") === "localhost:47811" &&
+      resolveApiListen(" 127.0.0.1:47811 ") === "127.0.0.1:47811" &&
+      resolveApiListen("0.0.0.0:9000") === "0.0.0.0:9000" &&
+      resolveApiListen("127.0.0.1:0") === "127.0.0.1:0" &&
+      resolveApiListen("[::1]:47811") === "[::1]:47811",
+  );
+  check(
+    "resolveApiListen rejects a hostname, a missing port and a bad port",
+    throws(() => resolveApiListen("example.com:47811")) &&
+      throws(() => resolveApiListen("127.0.0.1")) &&
+      throws(() => resolveApiListen("127.0.0.1:70000")) &&
+      throws(() => resolveApiListen("")),
+  );
+  check(
+    "validateApiToken rejects a short token and one with whitespace",
+    throws(() => validateApiToken("short")) &&
+      throws(() => validateApiToken("has space inside it 1234")) &&
+      validateApiToken("  0123456789abcdef  ") === "0123456789abcdef",
+  );
+
+  const configPath = join(
+    mkdtempSync(join(tmpdir(), "imboss-api-config-")),
+    "api-server.json",
+  );
+  try {
+    const defaults = loadApiServerConfig(configPath);
+    check(
+      "a missing config file means disabled, loopback, no token",
+      defaults.enabled === false &&
+        defaults.listen === "127.0.0.1:47811" &&
+        defaults.token === null,
+      JSON.stringify(defaults),
+    );
+    saveApiServerConfig(
+      {
+        enabled: true,
+        listen: "0.0.0.0:47999",
+        token: "config-token-1234567890",
+      },
+      configPath,
+    );
+    const roundTrip = loadApiServerConfig(configPath);
+    check(
+      "the config file round-trips",
+      roundTrip.enabled === true &&
+        roundTrip.listen === "0.0.0.0:47999" &&
+        roundTrip.token === "config-token-1234567890",
+      JSON.stringify(roundTrip),
+    );
+    if (process.platform !== "win32") {
+      const mode = statSync(configPath).mode & 0o777;
+      check(
+        "the config file is owner-only (0600)",
+        mode === 0o600,
+        mode.toString(8),
+      );
+    }
+    writeFileSync(configPath, "{ not json", "utf8");
+    const corrupt = loadApiServerConfig(configPath);
+    check(
+      "a corrupt config file degrades to the defaults instead of throwing",
+      corrupt.enabled === false && corrupt.token === null,
+    );
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        enabled: true,
+        listen: "example.com:1",
+        token: "short",
+      }),
+      "utf8",
+    );
+    const invalid = loadApiServerConfig(configPath);
+    check(
+      "invalid stored values fall back instead of starting with them",
+      invalid.listen === "127.0.0.1:47811" && invalid.token === null,
+      JSON.stringify(invalid),
+    );
+  } finally {
+    rmSync(dirname(configPath), { recursive: true, force: true });
+  }
+}
 
 async function runHandlersSuite(
   handlers: Map<string, Handler>,

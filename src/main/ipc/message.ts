@@ -21,6 +21,35 @@ export function registerMessageHandlers(bind: Binder): void {
     dbMessages.searchMessages(assertString(query, "query")),
   );
 
+  // One stored message by row id, or null. The HTTP API's event stream reads the
+  // row a `messages:changed` broadcast announced (`MessageChangedPayload.messageId`)
+  // through this instead of rescanning a conversation per event.
+  bind("messages:get", (_ctx, messageId: unknown) =>
+    dbMessages.getMessageById(assertInteger(messageId, "message id")),
+  );
+
+  // Forward pager after a message id: `{ items, hasMore }`. The cursor is the
+  // row id the client last saw, which is also what an API client sends after a
+  // reconnect (`GET /api/v1/chats/{id}/messages?after=<id>`).
+  bind(
+    "messages:listAfter",
+    (_ctx, chatId: unknown, afterId: unknown, limit: unknown) => {
+      const safeAfter =
+        afterId === undefined || afterId === null
+          ? 0
+          : assertInteger(afterId, "after message id");
+      if (safeAfter < 0)
+        throw new Error("after message id must not be negative.");
+      return dbMessages.listMessagesPageAfter(
+        assertInteger(chatId, "chat id"),
+        safeAfter,
+        limit === undefined || limit === null
+          ? 100
+          : assertInteger(limit, "limit"),
+      );
+    },
+  );
+
   /**
    * Append a stored message. `comments` is optional (and is what the E2E
    * fixtures use to seed an already-sent annotation); it goes through the same

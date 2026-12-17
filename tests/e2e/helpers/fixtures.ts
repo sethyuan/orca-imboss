@@ -65,6 +65,25 @@ interface TestBridge {
   theme: {
     get(): Promise<{ mode: string; color: string }>;
   };
+  apiServer: {
+    getState(): Promise<TestApiServerState>;
+    setConfig(patch: {
+      enabled?: boolean;
+      listen?: string;
+    }): Promise<TestApiServerState>;
+  };
+}
+
+/** What `apiServer:getState` answers (see `shared/types/api-server.ts`). */
+export interface TestApiServerState {
+  enabled: boolean;
+  listen: string;
+  status: "disabled" | "listening" | "error";
+  address: string | null;
+  origin: string | null;
+  error: string | null;
+  tokenHint: string | null;
+  configPath: string;
 }
 
 /** How `window` looks from inside `page.evaluate`. */
@@ -159,6 +178,16 @@ export async function readTheme(
   return await window.evaluate(async () => {
     const imb = (window as unknown as PageWindow).imb;
     return await imb.theme.get();
+  });
+}
+
+/** The HTTP API server's state, read through the app's own preload bridge. */
+export async function readApiServerState(
+  window: Page,
+): Promise<TestApiServerState> {
+  return await window.evaluate(async () => {
+    const imb = (window as unknown as PageWindow).imb;
+    return await imb.apiServer.getState();
   });
 }
 

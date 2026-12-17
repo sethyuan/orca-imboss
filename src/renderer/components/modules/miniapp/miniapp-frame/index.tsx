@@ -1,5 +1,7 @@
+import { withApiFragment } from "@shared/api-server-bridge";
 import { t } from "@shared/l10n";
-import { useCallback, useEffect, useState } from "react";
+import type { ApiServerBridge } from "@shared/types";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { cls } from "reactutils";
 import { useApp } from "../../../../app-store";
 import { Button } from "../../../button";
@@ -31,12 +33,19 @@ export function MiniAppFrame({
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string | null>(null);
   const [frameKey, setFrameKey] = useState(0);
+  const [frameSrc, setFrameSrc] = useState<string | null>(null);
+  const entryRef = useRef<string | null>(app?.entry ?? null);
+  entryRef.current = app?.entry ?? null;
 
   const start = useCallback(async () => {
     setStatus("loading");
     setError(null);
     try {
       await imb.miniapps.open(id);
+      const entry = entryRef.current;
+      setFrameSrc(
+        entry === null ? null : withApiFragment(entry, await readBridge()),
+      );
       setStatus("ready");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -75,7 +84,7 @@ export function MiniAppFrame({
           <iframe
             key={frameKey}
             className="imb-miniapp-frame"
-            src={app.entry}
+            src={frameSrc ?? app.entry}
             title={app.name}
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
           />
@@ -95,4 +104,17 @@ export function MiniAppFrame({
       </div>
     </div>
   );
+}
+
+/**
+ * The API origin + token a mini app should call, read at open time so a
+ * regenerated token or a later-enabled server is picked up on the next open
+ * (Reload). A missing bridge simply means "no AI features" for the page.
+ */
+async function readBridge(): Promise<ApiServerBridge | null> {
+  try {
+    return await imb.apiServer.bridge();
+  } catch {
+    return null;
+  }
 }

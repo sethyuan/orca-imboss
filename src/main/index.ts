@@ -26,6 +26,11 @@ import { unlinkSessionFile } from "./db/sessions";
 import { installDesktopBroadcaster } from "./desktop/broadcast";
 import { installLocalSettingsStore } from "./desktop/local-settings";
 import { createIpcBinder } from "./desktop/ipc";
+import {
+  createLocalInvoker,
+  installApiServer,
+  shutdownApiServer,
+} from "./api-server";
 import { installDesktopPlatform } from "./desktop/platform";
 import { isE2eHidden } from "./e2e-mode";
 import { applyStoredHttpProxy } from "./http-proxy";
@@ -36,6 +41,9 @@ import {
 import { initIntegrations, shutdownIntegrations } from "./integrations";
 import { registerRemoteHandlers } from "./ipc";
 import { registerLocalHandlers } from "./ipc/local";
+import { combineBinders, createMapBinder } from "./rpc/binders";
+import type { Handler } from "./rpc/types";
+import { APP_VERSION } from "./version";
 import { initLocale } from "./locale";
 import {
   createMainWindow,
@@ -160,6 +168,8 @@ app.on("before-quit", () => {
   markQuitting();
   unregisterWindowShortcut();
   disposeTray();
+  // The local HTTP API listener belongs to this process in both modes.
+  void shutdownApiServer();
   // Backend services only exist in local mode; the remote shell owns none of
   // them (its backend does, and keeps running).
   if (isRemote) return;
@@ -232,7 +242,16 @@ app.whenReady().then(() => {
   // never blocks startup.
   materializeBuiltinSkills();
   registerLocalHandlers();
-  registerRemoteHandlers(createIpcBinder());
+  // The same channel table serves Electron IPC and the local HTTP API server:
+  // the map is how a request reaches a handler without going through a window.
+  const channelHandlers = new Map<string, Handler>();
+  registerRemoteHandlers(
+    combineBinders(createIpcBinder(), createMapBinder(channelHandlers)),
+  );
+  void installApiServer({
+    invoke: createLocalInvoker(channelHandlers),
+    appVersion: APP_VERSION,
+  });
   initTheme();
 
   // Serve `imb-file:` requests (attachment / avatar images). Must be registered

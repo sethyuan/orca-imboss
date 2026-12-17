@@ -1,4 +1,5 @@
 export * from "./agent_session";
+export * from "./api-server";
 export * from "./agent_stream";
 export * from "./agents";
 export * from "./backup";

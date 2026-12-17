@@ -1,6 +1,6 @@
 import * as grpc from "@grpc/grpc-js";
-import { timingSafeEqual } from "crypto";
 import { createReadStream, rmSync } from "fs";
+import { safeEqual } from "../api-server/auth";
 import {
   discardUpload,
   finishUpload,
@@ -83,21 +83,6 @@ function authorize(
     );
   }
   return id;
-}
-
-/** Constant-time comparison (length differences leak nothing useful). */
-function safeEqual(a: string, b: string): boolean {
-  const left = Buffer.from(a, "utf8");
-  const right = Buffer.from(b, "utf8");
-  if (left.length !== right.length) {
-    // Still compare something of the same length so the timing stays flat.
-    const padded = Buffer.alloc(left.length);
-    right.copy(padded);
-    // eslint-disable-next-line @typescript-eslint/no-unused-expressions
-    timingSafeEqual(left, padded);
-    return false;
-  }
-  return timingSafeEqual(left, right);
 }
 
 function serviceError(code: grpc.status, message: string): grpc.ServiceError {

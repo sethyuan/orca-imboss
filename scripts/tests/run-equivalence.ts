@@ -10,7 +10,7 @@
  *
  * Usage:
  *   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON \
- *     scripts/tests/run-equivalence.ts [--suite handlers|events|transfer|all] [--keep]
+ *     scripts/tests/run-equivalence.ts [--suite handlers|events|transfer|api|all] [--keep]
  *
  * Exit code 0 = every check passed.
  */
@@ -35,7 +35,9 @@ const { values } = parseArgs({
 });
 
 if (
-  !["all", "handlers", "events", "transfer"].includes(values.suite as string)
+  !["all", "handlers", "events", "transfer", "api"].includes(
+    values.suite as string,
+  )
 ) {
   console.error(`unknown --suite: ${String(values.suite)}`);
   process.exitCode = 2;

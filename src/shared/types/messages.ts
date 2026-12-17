@@ -270,6 +270,13 @@ export interface Message {
  */
 export interface MessageChangedPayload {
   chatId: number;
+  /**
+   * Row id of the message that was written or deleted. Optional so a payload
+   * written before it existed still type-checks; the HTTP API's SSE stream
+   * reads this to fetch the stored row (`messages:get`) instead of rescanning
+   * the conversation.
+   */
+  messageId?: number;
   senderEmployeeId: number | null;
   /**
    * The message was deleted, not written.

@@ -23,6 +23,7 @@ import { Field } from "../../../field";
 import { IconHelp, IconX } from "../../../icons";
 import { Input } from "../../../input";
 import { Toggle } from "../../../toggle";
+import { ApiServerCard } from "./api-server-card";
 import { ConnectGuide } from "./connect-guide";
 import "./index.css";
 
@@ -56,7 +57,7 @@ export function SettingsIntegrations(): React.JSX.Element {
       <DetailHead
         eyebrow="Integrations"
         title={t("Integrations")}
-        sub={t("Connect WeChat, QQ and Telegram")}
+        sub={t("Connect WeChat, QQ, Telegram and HTTP API")}
       />
       <DetailBody>
         <p className="imb-integrations-intro">
@@ -78,6 +79,7 @@ export function SettingsIntegrations(): React.JSX.Element {
             onGuide={() => setGuide(platform)}
           />
         ))}
+        <ApiServerCard />
       </DetailBody>
       <ConnectGuide platform={guide} onClose={() => setGuide(null)} />
     </>

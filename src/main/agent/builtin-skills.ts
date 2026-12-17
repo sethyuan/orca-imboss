@@ -1,9 +1,11 @@
+import { API_SERVER_DEFAULT_LISTEN } from "@shared/constants/api-server";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import {
   getAgentPromptsDir,
   getAgentSkillsDir,
   getAgentsSkillsDir,
+  getApiServerPath,
   getBuiltinSkillsDir,
   getMiniAppsDir,
 } from "../data-dir";
@@ -317,6 +319,96 @@ function isSimplifiedChineseLocale(locale: string): boolean {
   return !/^(zh-(hant|cht)|zh-(tw|hk|mo)(-|$))/.test(l);
 }
 
+/**
+ * The HTTP API section of the mini-app skill: what a mini app needs to know to
+ * read conversations and to hand work to the AI (auth, endpoints, SSE).
+ */
+function miniAppApiSection(): string {
+  const configPath = getApiServerPath();
+  return `## Calling the app's AI from a mini app (HTTP API)
+
+The app serves a small HTTP API that manages conversations, protected by a
+bearer token. A mini app uses it to read real conversations and to hand work to
+the AI: post a message, then subscribe to what comes back.
+
+The boss turns it on in Settings > Integrations > HTTP API. It is off by default
+and listens on loopback only (${API_SERVER_DEFAULT_LISTEN}); its config file is
+
+    ${configPath}
+
+When it is on, the app appends the API origin and the token to a mini app's entry
+URL as a **fragment** every time it opens the page — a fragment is never sent to
+the mini app's own server, which is why the secret travels there:
+
+    http://127.0.0.1:5173/#imb-api=http%3A%2F%2F127.0.0.1%3A47811&imb-token=<token>
+
+Read it once at startup; reloading the mini app picks up a regenerated token:
+
+    const params = new URLSearchParams(location.hash.slice(1));
+    const api = params.get("imb-api");     // "http://127.0.0.1:47811"
+    const token = params.get("imb-token"); // sent as "Authorization: Bearer <token>"
+
+If either half is missing (the API server is disabled, or the page was opened
+outside the app), degrade to a "no AI features" state instead of calling with an
+empty token. Bodies are JSON (Content-Type: application/json) and errors come
+back as { "error": { "type", "message" } } with 400 (bad input), 401 (token),
+404 (unknown conversation), 409 (conflict), 413 (body over 1 MiB) or 429 (too
+many concurrent requests).
+
+### Endpoints
+
+    GET    /api/v1/info                               { apiVersion, appVersion }
+    GET    /api/v1/chats?limit=&cursor=&q=&tags=      { items, nextCursor, hasMore }
+    POST   /api/v1/chats                              { title?, participants? } -> new chat (201)
+    GET    /api/v1/chats/{id}                        title, tags, preview, unread, ...
+    PATCH  /api/v1/chats/{id}                        { title } -> rename
+    DELETE /api/v1/chats/{id}                        delete it (and chats spawned from it)
+    PUT    /api/v1/chats/{id}/tags                   { tags: string[] } -> replace the tags
+    POST   /api/v1/chats/{id}/tags                   { tags: string[] } -> add tags
+    GET    /api/v1/chats/{id}/messages?after=&limit= { items, hasMore, nextCursor }
+    POST   /api/v1/chats/{id}/messages               { content } -> send as the boss (201)
+    GET    /api/v1/events                            SSE: every conversation
+    GET    /api/v1/chats/{id}/events                 SSE: one conversation
+
+"cursor" (chats) and "after" (messages: the id of the last message you already
+saw) are keyset cursors. Bodies are the app's own stored shapes in camelCase
+(lastMessageAt, senderEmployeeId, attachments, tags, ...).
+
+### Sending a message and waiting for the answer
+
+POST /api/v1/chats/{id}/messages stores the text as if the boss typed it and
+starts the assistant's turn — it spends the boss's model quota, so never call it
+in a loop or per keystroke. The reply is a new message a few seconds later and
+is NOT in the POST response; subscribe to the chat's SSE stream to see it:
+
+    const res = await fetch(api + "/api/v1/chats/" + id + "/events", {
+      headers: { Authorization: "Bearer " + token },
+    });
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    // frames: "event: message" / "data: {...}" / blank line
+
+EventSource cannot send headers, so for this endpoint alone the token may also
+be passed in the query string:
+
+    new EventSource(api + "/api/v1/chats/" + id + "/events?token=" + token)
+
+SSE events: "ready" { serverTime, apiVersion }; "message" (the stored message
+row: id, chatId, senderEmployeeId, kind, content, ...); "message.deleted"
+{ chatId, messageId }; "chat.changed" { chatId, summary }; "chat.deleted"
+{ chatIds }; "chat.unread" { chatId, unread }. There is no replay: after a
+reconnect, or a "resync" event (this client fell behind), refetch with
+GET /api/v1/chats/{id}/messages?after=<last message id you saw>.
+
+Calls from the mini app's own origin (http://127.0.0.1:<port>) are allowed
+cross-origin — the preflight is answered for you — and carry no cookies: the
+bearer token is the only credential. No other origin is allowed.
+
+When you debug a mini app yourself (Playwright, a plain browser) the fragment is
+not there. Read the config file above for the token and the listen address and
+build the entry URL with the fragment by hand.
+`;
+}
+
 function miniAppDevelopmentSkillBody(): string {
   const miniAppsDir = getMiniAppsDir();
   // The default Playwright CDN is often unreachable/slow from mainland China,
@@ -390,6 +482,8 @@ A mini app without "command" is still allowed; the app then only embeds
 The app maintains this file: a new mini app is appended and a removed one is
 dropped. You may add the id yourself to control placement; otherwise the app
 appends it on the next start. Never list a folder that does not exist.
+
+${miniAppApiSection()}
 
 ## Build workflow
 

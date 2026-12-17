@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   _electron as electron,
   type ElectronApplication,
@@ -80,6 +80,12 @@ export interface LaunchOptions {
    * (`<dataRoot>/agent/skills/<name>/SKILL.md`), for collision cases.
    */
   ownSkills?: ReadonlyArray<{ name: string; description?: string }>;
+  /**
+   * Files to write into the business data root before the app starts, as
+   * `<dataRoot>/<path>` with the given text content (e.g. a pre-seeded
+   * `api-server.json`).
+   */
+  seedFiles?: ReadonlyArray<{ path: string; content: string }>;
 }
 
 /** Launch the built app with fully isolated state. */
@@ -97,6 +103,11 @@ export async function launchApp(
     options.agentsSkills ?? [],
   );
   await seedSkills(join(dataRoot, "agent", "skills"), options.ownSkills ?? []);
+  for (const file of options.seedFiles ?? []) {
+    const target = join(dataRoot, file.path);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, file.content, "utf8");
+  }
 
   const env: Record<string, string> = { ...process.env } as Record<
     string,

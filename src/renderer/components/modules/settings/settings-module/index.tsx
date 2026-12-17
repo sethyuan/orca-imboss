@@ -51,7 +51,7 @@ const SECTIONS: Array<{
   {
     id: "integrations",
     labelKey: "Integrations",
-    descKey: "Connect WeChat, QQ and Telegram",
+    descKey: "Connect WeChat, QQ, Telegram and HTTP API",
   },
   {
     id: "network",

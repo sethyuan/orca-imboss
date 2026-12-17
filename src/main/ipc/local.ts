@@ -1,4 +1,5 @@
 import { app, ipcMain } from "electron";
+import { registerApiServerHandlers } from "./api-server";
 import { registerUpdaterHandlers } from "./updater";
 import { registerWindowHandlers } from "./window";
 
@@ -15,6 +16,10 @@ export function registerLocalHandlers(): void {
   registerWindowHandlers();
   registerUpdaterHandlers();
   registerAppInfoHandlers();
+  // The local HTTP API server runs in this process in both modes (its listener
+  // must be reachable from the mini-app iframe on this machine), so its controls
+  // are local channels too.
+  registerApiServerHandlers();
 }
 
 /**

@@ -121,6 +121,15 @@ export function getIntegrationsPath(): string {
 }
 
 /**
+ * Path of the local HTTP API server's config (`api-server.json`, 0600). Kept out
+ * of the `settings` table on purpose: a database export (`pnpm db:export`) would
+ * carry the bearer token out with it.
+ */
+export function getApiServerPath(): string {
+  return join(getDataRoot(), "api-server.json");
+}
+
+/**
  * Directory holding media downloaded from IM platforms
  * (`<platform>/<chatId>/<file>`). Deleted per-chat when a bridged chat is
  * removed.

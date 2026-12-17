@@ -145,6 +145,29 @@ export function listMessagesAfter(
 }
 
 /**
+ * One page of messages after a cursor, plus whether another page follows.
+ *
+ * The `hasMore` bit is why this exists next to `listMessagesAfter`: a pager has
+ * to know whether to ask again, and fetching one extra row is cheaper than a
+ * second `COUNT(*)` query on a long conversation.
+ */
+export function listMessagesPageAfter(
+  chatId: number,
+  afterId: number,
+  limit = 100,
+): { items: Message[]; hasMore: boolean } {
+  const safeLimit = Math.min(Math.max(Math.trunc(limit) || 0, 1), 200);
+  const rows = getDB()
+    .prepare(
+      "SELECT * FROM messages WHERE chat_id = ? AND id > ? " +
+        "ORDER BY created_at ASC, id ASC LIMIT ?",
+    )
+    .all(chatId, afterId, safeLimit + 1) as MessageRow[];
+  const items = rows.slice(0, safeLimit).map(toMessage);
+  return { items, hasMore: rows.length > safeLimit };
+}
+
+/**
  * Delete one stored message, as if it had never been sent.
  *
  * Used by a **withdrawal of a chat send**: the boss's text was stored, then
@@ -178,6 +201,7 @@ export function deleteMessage(id: number): boolean {
   const chat = getChat(chatId);
   const changed: MessageChangedPayload = {
     chatId,
+    messageId: id,
     deleted: true,
     // Mirror `appendMessage`'s payload so an existing listener needs no branch:
     // a non-silent, non-root payload would beep / bump, and nothing arrived.
@@ -458,6 +482,7 @@ export function appendMessage(
   );
   const changed: MessageChangedPayload = {
     chatId,
+    messageId: Number(result.lastInsertRowid),
     senderEmployeeId,
     kind,
     silent: options.silent === true,
@@ -557,6 +582,7 @@ export function updateImageGeneration(
     const chat = getChat(updated.chatId);
     const changed: MessageChangedPayload = {
       chatId: updated.chatId,
+      messageId: updated.id,
       senderEmployeeId: updated.senderEmployeeId,
       kind: updated.kind,
       silent: true,

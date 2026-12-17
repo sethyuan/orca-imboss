@@ -8,6 +8,9 @@ import type {
   AgentSessionSteerRevokeResult,
   AgentSessionViewEntry,
   AgentStreamPayload,
+  ApiServerBridge,
+  ApiServerConfigPatch,
+  ApiServerState,
   BackupInfo,
   BackupStatus,
   CapabilityUnlinkResult,
@@ -767,6 +770,31 @@ const api = {
       on<IntegrationState>("integrations:state", cb),
     onQr: (cb: (qr: IntegrationQrState) => void) =>
       on<IntegrationQrState>("integrations:qr", cb),
+  },
+
+  /**
+   * The local HTTP API server (Settings › Integrations card). Desktop-only
+   * channels: the listener runs in this machine's main process in both modes.
+   * The token itself never crosses this bridge except as `bridge()`, which the
+   * host renderer puts straight into a mini app's iframe URL fragment.
+   */
+  apiServer: {
+    getState: () =>
+      ipcRenderer.invoke("apiServer:getState") as Promise<ApiServerState>,
+    setConfig: (patch: ApiServerConfigPatch) =>
+      ipcRenderer.invoke(
+        "apiServer:setConfig",
+        patch,
+      ) as Promise<ApiServerState>,
+    copyToken: () =>
+      ipcRenderer.invoke("apiServer:copyToken") as Promise<boolean>,
+    regenerateToken: () =>
+      ipcRenderer.invoke(
+        "apiServer:regenerateToken",
+      ) as Promise<ApiServerState>,
+    /** Origin + bearer token for a mini app's iframe fragment, or null. */
+    bridge: () =>
+      ipcRenderer.invoke("apiServer:bridge") as Promise<ApiServerBridge | null>,
   },
 
   mcp: {
