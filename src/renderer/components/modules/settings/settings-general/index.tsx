@@ -4,6 +4,7 @@ import {
 } from "@shared/constants/chat-retention";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "@shared/constants/locales";
 import { SettingKeys } from "@shared/constants/settings";
+import { AUTO_SKILL_OFF, AUTO_SKILL_ON } from "@shared/constants/skills";
 import { t } from "@shared/l10n";
 import type {
   ModelOption,
@@ -28,6 +29,7 @@ import { Input } from "../../../input";
 import { Modal } from "../../../modal";
 import { Select } from "../../../select";
 import { ShortcutInput, shortcutRejectMessage } from "../../../shortcut-input";
+import { Toggle } from "../../../toggle";
 import "./index.css";
 
 interface EnvVar {
@@ -45,6 +47,8 @@ export function SettingsGeneral(): React.JSX.Element {
   // because it is one global choice, not a per-provider setting.
   const [imageModel, setImageModel] = useState("");
   const [defaultThinking, setDefaultThinking] = useState("");
+  // Whether sessions get the "Accumulating Skills" prompt block (absent = on).
+  const [autoSkill, setAutoSkill] = useState(true);
   const [oldChatRetention, setOldChatRetention] = useState("");
   // Retention window awaiting the irreversible-deletion confirmation, or `null`.
   const [pendingRetention, setPendingRetention] = useState<string | null>(null);
@@ -76,6 +80,7 @@ export function SettingsGeneral(): React.JSX.Element {
         defaultModelStored,
         imageModelStored,
         defaultThinkingStored,
+        autoSkillStored,
         oldChatRetentionStored,
         envStored,
         models,
@@ -85,6 +90,7 @@ export function SettingsGeneral(): React.JSX.Element {
         imb.settings.get(SettingKeys.DefaultModel),
         imb.settings.get(SettingKeys.ImageModel),
         imb.settings.get(SettingKeys.DefaultThinkingLevel),
+        imb.settings.get(SettingKeys.AutoSkill),
         imb.settings.get(SettingKeys.OldChatRetention),
         imb.settings.get(SettingKeys.UserEnv),
         imb.models.list(),
@@ -95,6 +101,7 @@ export function SettingsGeneral(): React.JSX.Element {
       setDefaultModel(defaultModelStored ?? "");
       setImageModel(imageModelStored ?? "");
       setDefaultThinking(defaultThinkingStored ?? "");
+      setAutoSkill(autoSkillStored !== AUTO_SKILL_OFF);
       setOldChatRetention(
         chatRetentionDays(oldChatRetentionStored) === null
           ? ""
@@ -124,6 +131,14 @@ export function SettingsGeneral(): React.JSX.Element {
   function changeDefaultThinking(value: string): void {
     setDefaultThinking(value);
     void imb.settings.set(SettingKeys.DefaultThinkingLevel, value);
+  }
+
+  function changeAutoSkill(next: boolean): void {
+    setAutoSkill(next);
+    void imb.settings.set(
+      SettingKeys.AutoSkill,
+      next ? AUTO_SKILL_ON : AUTO_SKILL_OFF,
+    );
   }
 
   function persistRetention(value: string): void {
@@ -283,6 +298,19 @@ export function SettingsGeneral(): React.JSX.Element {
             searchable
             searchPlaceholder={t("Search models")}
             emptyMessage={t("No models found")}
+          />
+        </Field>
+
+        <Field
+          label={t("Auto-accumulate skills")}
+          hint={t(
+            'When on, employees and the assistant distill reusable skills (names starting with "a-") from finished tasks and keep them up to date. Turn it off to stop that automatic accumulation; existing accumulated skills keep working.',
+          )}
+        >
+          <Toggle
+            checked={autoSkill}
+            label={t("Auto-accumulate skills")}
+            onChange={changeAutoSkill}
           />
         </Field>
 

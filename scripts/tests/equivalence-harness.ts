@@ -45,6 +45,7 @@ import {
   withBossDirectHint,
 } from "../../src/main/agent/boss-direct-prompt";
 import { materializeBuiltinSkills } from "../../src/main/agent/builtin-skills";
+import { isAutoSkillEnabled } from "../../src/main/agent/auto-skill";
 import { buildEmployeeSystemPrompt } from "../../src/main/agent/employee-prompt";
 import {
   composeCommentBlock,
@@ -65,6 +66,14 @@ import {
   splitAttachmentPrompt,
 } from "../../src/main/attachment-prompt";
 import { getDB, initDatabase } from "../../src/main/db";
+import { setSetting } from "../../src/main/db/settings";
+import { SettingKeys } from "../../src/shared/constants/settings";
+import {
+  AUTO_SKILL_OFF,
+  AUTO_SKILL_ON,
+  AUTO_SKILL_PREFIX,
+  isAutoSkillName,
+} from "../../src/shared/constants/skills";
 import { createTeamToolDefinitions } from "../../src/main/agent/builtin-tools";
 import {
   CODEMODE_DECL_CHARS_THRESHOLD,
@@ -583,6 +592,8 @@ async function runCodemodeAutoChecks(): Promise<void> {
       chatId: 42,
       fromChatId: null,
       directChat: false,
+      autoSkillEnabled: true,
+      skillsDir: "/tmp/imboss-skills",
     };
     const withCodemodePrompt = buildEmployeeSystemPrompt({
       ...promptBase,
@@ -1102,6 +1113,9 @@ async function main(): Promise<void> {
     // new `preamble` revision — the whole system prompt — on every change), and
     // the two role variants must stay distinct.
     runSystemPromptDeterminismChecks();
+    // Auto-accumulated skills: the `a-` prefix predicate, the enable/disable
+    // setting and the role-specific prompt block it gates.
+    runAutoSkillChecks();
 
     // Automatic Pi codemode decision for MCP servers: stats cache, exposure
     // threshold, observer extension (stats, cleanup, activation, imb_* guard),
@@ -1718,6 +1732,8 @@ function runSystemPromptDeterminismChecks(): void {
     chatId: 42,
     fromChatId: null,
     directChat: false,
+    autoSkillEnabled: true,
+    skillsDir: "/tmp/imboss-skills",
     toolEntries: [{ name: "read", snippet: "Read file contents" }],
     toolsGuidelines: ["Use bash for file operations"],
   };
@@ -1777,6 +1793,111 @@ function runSystemPromptDeterminismChecks(): void {
     ASSISTANT_COMMENT_RESPONSE_PROMPT.length < 1_500,
     `${ASSISTANT_COMMENT_RESPONSE_PROMPT.length} chars`,
   );
+}
+
+/**
+ * Auto-accumulated skills: the `a-` name predicate, the setting default/off
+ * semantics and the role-specific "Accumulating Skills" prompt block it gates.
+ */
+function runAutoSkillChecks(): void {
+  check(
+    "auto skill names are recognised by the a- prefix only",
+    AUTO_SKILL_PREFIX === "a-" &&
+      isAutoSkillName("a-release-checklist") &&
+      !isAutoSkillName("release-checklist") &&
+      !isAutoSkillName("skills-management"),
+  );
+
+  const base = {
+    personaParts: ["## Persona\n\nBe brief."],
+    name: "Ada",
+    role: "Researcher",
+    employeeId: 7,
+    chatId: 42,
+    fromChatId: null,
+    directChat: false,
+    skillsDir: "/tmp/imboss-skills",
+    toolEntries: [{ name: "read", snippet: "Read file contents" }],
+    toolsGuidelines: ["Use bash for file operations"],
+  };
+  const employeeOn = buildEmployeeSystemPrompt({
+    ...base,
+    isAssistant: false,
+    autoSkillEnabled: true,
+  });
+  const employeeOff = buildEmployeeSystemPrompt({
+    ...base,
+    isAssistant: false,
+    autoSkillEnabled: false,
+  });
+  const assistantOn = buildEmployeeSystemPrompt({
+    ...base,
+    isAssistant: true,
+    autoSkillEnabled: true,
+  });
+  const assistantOff = buildEmployeeSystemPrompt({
+    ...base,
+    isAssistant: true,
+    autoSkillEnabled: false,
+  });
+  check(
+    "enabling auto skill accumulation adds the block, disabling removes it",
+    employeeOn.includes("## Accumulating Skills") &&
+      assistantOn.includes("## Accumulating Skills") &&
+      !employeeOff.includes("## Accumulating Skills") &&
+      !assistantOff.includes("## Accumulating Skills") &&
+      !employeeOff.includes("Accumulating Skills"),
+  );
+  check(
+    "the auto skill block names the skills folder and the a- prefix",
+    employeeOn.includes("/tmp/imboss-skills/a-<name>/SKILL.md") &&
+      assistantOn.includes("/tmp/imboss-skills/a-<name>/SKILL.md") &&
+      employeeOn.includes("starts with `a-`") &&
+      assistantOn.includes("starts with `a-`"),
+  );
+  check(
+    "an employee asks the assistant to assign its own a- skill",
+    employeeOn.includes("imb_send_message") &&
+      employeeOn.includes("@0") &&
+      employeeOn.includes("notify: [0]") &&
+      employeeOn.includes("Never scan for or edit other employees' skills"),
+  );
+  check(
+    "the assistant handles only employee-self a- skill requests",
+    assistantOn.includes("Employee assignment requests") &&
+      assistantOn.includes("notify: null") &&
+      assistantOn.includes("that same employee") &&
+      assistantOn.includes("without the `a-` prefix") &&
+      assistantOn.includes("imb_set_employees"),
+  );
+  check(
+    "auto skill extraction is biased toward scripts",
+    employeeOn.includes("Prefer scripts over prose") &&
+      assistantOn.includes("Prefer scripts over prose"),
+  );
+
+  const key = SettingKeys.AutoSkill;
+  try {
+    getDB().prepare("DELETE FROM settings WHERE key = ?").run(key);
+    check("auto skill accumulation is on by default", isAutoSkillEnabled());
+    setSetting(key, AUTO_SKILL_OFF);
+    check(
+      "setting auto skill accumulation off disables it",
+      !isAutoSkillEnabled(),
+    );
+    setSetting(key, AUTO_SKILL_ON);
+    check(
+      "setting auto skill accumulation on enables it",
+      isAutoSkillEnabled(),
+    );
+    setSetting(key, "garbage");
+    check(
+      "an unknown setting value does not silently disable auto skill accumulation",
+      isAutoSkillEnabled(),
+    );
+  } finally {
+    getDB().prepare("DELETE FROM settings WHERE key = ?").run(key);
+  }
 }
 
 /**
@@ -4169,6 +4290,8 @@ async function runChatSearchChecks(): Promise<void> {
     chatId: group1.id,
     fromChatId: root.id,
     directChat: false,
+    autoSkillEnabled: true,
+    skillsDir: "/tmp/imboss-skills",
     toolEntries: [
       { name: "imb_search_chats", snippet: "search past conversations" },
     ],

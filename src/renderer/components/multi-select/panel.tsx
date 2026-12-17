@@ -10,6 +10,11 @@ export interface MultiSelectOption {
    * Empty or omitted means no card, which is every other menu.
    */
   description?: string | null;
+  /**
+   * Short pill rendered after the label in the option row (the employee skill
+   * set marks auto-accumulated skills with "Auto-accumulated"). Omitted elsewhere.
+   */
+  badge?: string | null;
 }
 
 /** Panel-top filter input (`searchable` mode); the caller owns its state. */
@@ -163,6 +168,9 @@ export function MultiSelectPanel({
               tabIndex={checkboxTabIndex}
             />
             <span>{option.label}</span>
+            {option.badge ? (
+              <span className="imb-badge">{option.badge}</span>
+            ) : null}
           </label>
         );
       })}

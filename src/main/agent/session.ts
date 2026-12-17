@@ -32,6 +32,7 @@ import { join } from "path";
 import {
   getAgentRoot,
   getAgentSessionsDir,
+  getAgentSkillsDir,
   getAgentsSkillsDir,
   getBuiltinSkillsDir,
 } from "../data-dir";
@@ -40,6 +41,7 @@ import { getEmployee } from "../db/employees";
 import { getSession } from "../db/sessions";
 import { getSetting } from "../db/settings";
 import { readMcpServers } from "../mcp-store";
+import { isAutoSkillEnabled } from "./auto-skill";
 import {
   BUILTIN_SKILL_NAMES,
   materializeBuiltinSkills,
@@ -166,6 +168,12 @@ interface SessionSpec {
    * guidelines and `tools: ["+codemode"]`; part of the hash.
    */
   codemodeAvailable: boolean;
+  /**
+   * Whether this session gets the "Accumulating Skills" prompt block
+   * (`SettingKeys.AutoSkill`); part of the hash, so toggling the setting
+   * rebuilds the session and rewrites the prompt.
+   */
+  autoSkillEnabled: boolean;
   /** Raw `agent.userEnv` setting value (drives shell/MCP subprocess env). */
   userEnv: string | null;
   /** Installed skills (global dir), sorted by name. */
@@ -584,6 +592,7 @@ export class AgentSession {
         config: server.config,
       })),
       codemodeAvailable: codemodePlan.available,
+      autoSkillEnabled: isAutoSkillEnabled(),
       userEnv: getSetting(SettingKeys.UserEnv),
       skills,
       employeeSkills,
@@ -723,6 +732,8 @@ export class AgentSession {
         chatId: spec.chatId,
         fromChatId: spec.fromChatId,
         directChat: spec.directChat,
+        autoSkillEnabled: spec.autoSkillEnabled,
+        skillsDir: getAgentSkillsDir(),
         toolEntries,
         toolsGuidelines,
       });

@@ -1,6 +1,7 @@
 import {
   ASSISTANT_COMMENT_RESPONSE_PROMPT,
   ASSISTANT_REPORT_PROMPT,
+  buildAutoSkillPrompt,
   buildEmployeeRolePrompt,
   COMMENT_RESPONSE_PROMPT,
   CONVERSATION_MEMORY_PROMPT,
@@ -26,6 +27,7 @@ import { BuildEmployeeSystemPromptArgs } from "@shared/types";
  * [employeePrompt: persona]
  * [report skill: assistant aggregation/progress/summary OR employee result report
  *  OR — in an employee direct chat — the "your final text is the reply" rule]
+ * [accumulating skills: role-specific, only while `autoSkillEnabled`]
  * [@-mention handling]
  * [recalling past conversations]
  * [comments handling: employee answers them OR the assistant routes + relays]
@@ -53,6 +55,8 @@ export function buildEmployeeSystemPrompt({
   chatId,
   fromChatId,
   directChat,
+  autoSkillEnabled,
+  skillsDir,
   toolEntries,
   toolsGuidelines,
 }: BuildEmployeeSystemPromptArgs): string {
@@ -122,11 +126,18 @@ export function buildEmployeeSystemPrompt({
     ? ASSISTANT_COMMENT_RESPONSE_PROMPT
     : COMMENT_RESPONSE_PROMPT;
 
+  // Absent while the feature is off (the setting is part of the session spec
+  // hash, so toggling it rebuilds the session and rewrites this section).
+  const autoSkillBlock = autoSkillEnabled
+    ? buildAutoSkillPrompt({ isAssistant, skillsDir })
+    : "";
+
   const sections = [
     identityBlock,
     roleBlock,
     persona,
     reportBlock,
+    autoSkillBlock,
     MENTION_HANDLING_PROMPT,
     CONVERSATION_MEMORY_PROMPT,
     commentBlock,

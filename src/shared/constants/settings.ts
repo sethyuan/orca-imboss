@@ -9,6 +9,13 @@ export const SettingKeys = {
   ImageModel: "agent.imageModel",
   DefaultThinkingLevel: "agent.defaultThinkingLevel",
   UserEnv: "agent.userEnv",
+  /**
+   * Whether sessions get the "Accumulating Skills" prompt block: `"on"` (also
+   * the absent default) or `"off"`. Off only stops the prompt injection —
+   * existing `a-` skills stay usable and assignable. See
+   * `src/shared/constants/skills.ts` and `src/main/agent/auto-skill.ts`.
+   */
+  AutoSkill: "agent.autoSkill",
   WorkDir: "agent.workdir",
   /** Shortlisted projects (folder + tags) applied from the attach menu. */
   CommonProjects: "app.commonProjects",

@@ -4,6 +4,7 @@ import {
   BUILTIN_SET_CRON_MARKER,
 } from "@shared/constants/agent_tools";
 import { SettingKeys } from "@shared/constants/settings";
+import { isAutoSkillName } from "@shared/constants/skills";
 import { t } from "@shared/l10n";
 import type {
   Employee,
@@ -53,6 +54,7 @@ function toSkillOptions(
     value: skill.name,
     label: skill.name,
     description: skill.description,
+    badge: isAutoSkillName(skill.name) ? t("Auto-accumulated") : undefined,
   }));
 }
 

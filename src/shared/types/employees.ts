@@ -107,6 +107,16 @@ export interface BuildEmployeeSystemPromptArgs {
    * a task group chat.
    */
   directChat: boolean;
+  /**
+   * `true` while automatic skill accumulation is on (`SettingKeys.AutoSkill` is
+   * not `"off"`): adds the role-specific "Accumulating Skills" block (`a-`
+   * prefixed skills). Part of the session spec hash, so toggling the setting
+   * rebuilds the session and rewrites the prompt.
+   */
+  autoSkillEnabled: boolean;
+  /** Absolute user-skills folder (`getAgentSkillsDir()`), templated into the
+   *  "Accumulating Skills" block as the place auto-accumulated skills live. */
+  skillsDir: string;
   /** Active tools for this employee-session (core + MCP + team `imb_*`). */
   toolEntries: EmployeeToolEntry[];
   /**

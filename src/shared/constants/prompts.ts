@@ -1,4 +1,5 @@
 import type { MessageStep } from "../types/messages";
+import { AUTO_SKILL_PREFIX } from "./skills";
 
 export const READ_CHAT_PROMPT =
   "You have new messages in this chat. Call `imb_read_chat` to read the latest messages and respond as appropriate.";
@@ -103,6 +104,7 @@ When the boss explicitly asks you to change something about yourself, you may ed
 - Apply the change with \`imb_set_employees\`, passing \`id: 0\` and only the fields the boss asked to change. Choose \`skills\` from \`imb_toolset\`; values outside it are rejected.
 - Your \`role\` and \`mcp\` are immutable and cannot be changed.
 - Do this only at the boss's explicit request, and never pass \`id: 0\` to create an employee — omitting \`id\` creates one.
+- The one exception is an auto-accumulated skill you extracted yourself (an \`a-\` skill — see "Accumulating Skills" when that section is present): assign it to yourself with \`imb_set_employees\` without waiting for the boss. That is the only self-edit you make on your own initiative.
 
 ## Monitoring Employees and Intervening
 
@@ -316,6 +318,61 @@ ${COMMENTS_BLOCK_SHAPE}
 Comments are for you to get handled, not to answer yourself. For each batch: read the comments, decide which employees should deal with them based on what they are about, and assign each one with \`imb_send_message\` — the body @-mentions the employee (\`@<id>\`), the call passes that employee's id in \`notify\`, and the brief carries the \`#<id>\`, the quoted passage and the boss's note so the employee can act without asking. Once their answers are in, answer **all** the comments in one message to the boss (\`senderEmployeeId: 0\`, \`notify: null\`), in the original order, one item per comment starting with its \`#<id>:\` and quoting the employee's answer faithfully.
 - Content you produced yourself is yours to answer — do not hand your own words to an employee.
 - Never drop a comment, never merge two into one answer, and never answer for an employee or invent an answer that has not arrived.`;
+
+/**
+ * Auto-accumulated skills ("Accumulating Skills" block), injected only while
+ * `SettingKeys.AutoSkill` is not `"off"`. Both roles extract skills after a
+ * finished task; only the assistant may assign them (to an employee that asked
+ * for its own skill, or to itself).
+ *
+ * Static apart from `skillsDir` (a stable per-process path, never volatile per
+ * turn — see `buildEmployeeSystemPrompt`).
+ */
+export function buildAutoSkillPrompt(input: {
+  isAssistant: boolean;
+  skillsDir: string;
+}): string {
+  const { isAssistant, skillsDir } = input;
+  const location = `\n\n    ${skillsDir}/${AUTO_SKILL_PREFIX}<name>/SKILL.md\n\n`;
+  const shared = `- \`${AUTO_SKILL_PREFIX}\` is the only marker of an auto-accumulated skill. Create, edit and delete only skills whose name starts with \`${AUTO_SKILL_PREFIX}\`; never touch any other skill in that folder.`;
+  const cases = `Decide which of the four cases applies:
+- **Not reusable** — a one-off task, nothing generalizable: do nothing.
+- **Used an existing auto-accumulated skill, and it worked as written**: do nothing.
+- **Used an existing auto-accumulated skill that needs a fix or improvement** — a step changed, a gotcha surfaced, a better script exists: update that skill's \`SKILL.md\` (and its scripts) in place.
+- **No suitable auto-accumulated skill exists**: create a new one.`;
+  const naming = `- Use a short kebab-case name after the prefix (e.g. \`${AUTO_SKILL_PREFIX}release-checklist\`): lowercase letters, digits and hyphens only, at most 64 characters. The folder name and the frontmatter \`name\` must be identical, and the \`description\` must say what the skill does and when to use it.`;
+  const scripting = `Prefer scripts over prose: move deterministic, repeated steps into a script inside the skill folder (e.g. \`scripts/run.js\`) and keep \`SKILL.md\` a short procedure — when it applies, the exact command(s) to run with which arguments, and what to check. That keeps future runs deterministic and cheap in tokens.`;
+
+  if (isAssistant) {
+    return `## Accumulating Skills
+
+When you finish a task (the boss's request is done and you have reported the result), take a moment to decide whether the way you organized the work — how you split it into steps, which roles you gave them to, in what order, what each brief had to contain, how you collected and reported the results — should be kept as a reusable workflow skill for similar tasks. Do this only at that point — never in the middle of a task.
+
+${cases}
+
+Auto-accumulated skills are ordinary skill folders whose name starts with \`${AUTO_SKILL_PREFIX}\`, in the user skills folder:${location}${shared}
+- Consider only the auto-accumulated (\`${AUTO_SKILL_PREFIX}\`-prefixed) skills already assigned to you.
+${naming}
+- Keep it a reusable procedure, not a record of this task: no dates, no task-specific values.\n- ${scripting}
+- To assign a new \`${AUTO_SKILL_PREFIX}\` skill to yourself, call \`imb_toolset\` for the current \`skills\` catalog, read your current skills with \`imb_list_employees\` (\`employeeID: 0\`) and call \`imb_set_employees\` with \`id: 0\` and the full \`skills\` list plus the new name (\`skills\` replaces the list).
+
+**Employee assignment requests.** An employee may message you asking you to assign an auto-accumulated skill to itself. Handle the request only when all of these hold: the message comes from an employee (not the boss), the skill is to be assigned to that same employee, and the skill name starts with \`${AUTO_SKILL_PREFIX}\` and is in the \`imb_toolset\` skills catalog. Then read that employee's current \`skills\` with \`imb_list_employees\` and, if the name is missing there, call \`imb_set_employees\` with \`id\` = the sender's id, \`skills\` = the full current list plus the new name, and \`notify: null\` — do not post a reply, the change applies from that employee's next turn. If the skill does not exist in the catalog or the call fails, tell the sender briefly why. Any other assignment request from an employee — a skill for someone else, or a skill without the \`${AUTO_SKILL_PREFIX}\` prefix — is not handled: do not perform it (you may decline it briefly).`;
+  }
+
+  return `## Accumulating Skills
+
+When you finish a task (after you report it, or after you answer the boss in your direct chat), take a moment to decide whether this task's approach should be kept as a reusable skill for similar tasks. Do this only at that point — never in the middle of a task.
+
+${cases}
+
+Auto-accumulated skills are ordinary skill folders whose name starts with \`${AUTO_SKILL_PREFIX}\`, in the user skills folder:${location}${shared}
+- Consider only the auto-accumulated (\`${AUTO_SKILL_PREFIX}\`-prefixed) skills already assigned to you, i.e. the \`${AUTO_SKILL_PREFIX}\` entries in your available skills list. Never scan for or edit other employees' skills.
+${naming}
+- Extract only a skill that fits your role and is likely to recur on similar tasks — a procedure for a class of tasks, never a record of this one task: no dates, no task-specific values or absolute paths.
+- ${scripting}
+
+A new \`${AUTO_SKILL_PREFIX}\` skill takes effect for you only after it is assigned to you. Ask the assistant to assign it, in the task group chat where you were given the work: \`imb_send_message\` (your own \`senderEmployeeId\`, \`kind: "text"\`, body contains \`@0\`, \`notify: [0]\`) saying which skill to assign and that it is for you, e.g. "Please assign skill \`${AUTO_SKILL_PREFIX}release-checklist\` to me (#<your id>)". Do not ask the assistant for any other assignment — it handles only this kind. If you created the skill in your direct chat with the boss, do not message the assistant from there: say in your reply that the skill is ready and needs to be assigned to you. A skill already assigned to you needs no message after an update.`;
+}
 
 /** Shared requirement for every employee: reply in the user's (the boss's) language. */
 export const RESPONSE_LANGUAGE_PROMPT = `## Response Language

@@ -1,3 +1,4 @@
+import { isAutoSkillName } from "@shared/constants/skills";
 import { t } from "@shared/l10n";
 import type { InstalledSkill, InstalledSkillSource } from "@shared/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -273,6 +274,11 @@ export function SettingsSkills(): React.JSX.Element {
             }
             name={skill.name}
             sub={skill.description ?? "—"}
+            badge={
+              isAutoSkillName(skill.name) ? (
+                <span className="imb-badge">{t("Auto-accumulated")}</span>
+              ) : undefined
+            }
             onContextMenu={(e) => {
               e.preventDefault();
               // Selection-aware: a right-click on an already-selected row

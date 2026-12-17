@@ -195,11 +195,23 @@ when both contain the same skill name.
 
 - "name" must be lowercase letters, digits and hyphens (^[a-z0-9-]+$), at most 64
   characters, and must not start or end with a hyphen or contain two hyphens in a
-  row.
+  row. Names starting with "a-" are auto-accumulated skills (see below) — still
+  the same legal format, just a reserved prefix.
 - "description" is required (1-1024 characters). It is what makes the skill
   discoverable, so state both what the skill does and when it applies.
 - Keep the folder name identical to the frontmatter name.
 - Relative paths inside a skill resolve against the skill folder.
+
+## Auto-accumulated skills
+
+Skills whose name starts with "a-" are auto-accumulated: employees and the
+assistant distil them from finished tasks and keep them up to date. They are
+ordinary installed skills in every other respect — listed, selectable,
+editable and removable like any other — and the "a-" prefix is the only thing
+that marks them. When editing one, keep the prefix: renaming it away would turn
+it into a normal skill and stop the automatic updates. Never rename a normal
+skill to an "a-" name, and do not create "a-" skills by hand unless the boss
+explicitly asks for it.
 
 ## How to work
 
