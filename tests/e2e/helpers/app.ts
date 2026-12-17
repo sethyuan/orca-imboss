@@ -86,6 +86,8 @@ export interface LaunchOptions {
    * `api-server.json`).
    */
   seedFiles?: ReadonlyArray<{ path: string; content: string }>;
+  /** Extra environment variables for the app process (e.g. `IMBOSS_CODEMODE=off`). */
+  env?: Readonly<Record<string, string>>;
 }
 
 /** Launch the built app with fully isolated state. */
@@ -130,6 +132,7 @@ export async function launchApp(
   // derives the home directory from `USERPROFILE`, POSIX from `HOME`.
   env["HOME"] = homeDir;
   env["USERPROFILE"] = homeDir;
+  Object.assign(env, options.env ?? {});
 
   const app = await electron.launch({
     executablePath: binary,

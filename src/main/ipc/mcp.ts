@@ -3,6 +3,7 @@ import {
   reconcileCapabilityRefs,
   remapEmployeeMcpRef,
 } from "../capability-refs";
+import { prefetchMcpToolStats } from "../agent/mcp-probe";
 import { notifyEmployeesChanged } from "../employee-events";
 import * as mcpStore from "../mcp-store";
 import { assertString } from "./helpers";
@@ -30,9 +31,13 @@ import type { Binder } from "../rpc/types";
 export function registerMcpHandlers(bind: Binder): void {
   bind("mcp:list", () => mcpStore.readMcpServers());
 
-  bind("mcp:create", (_ctx, input: McpServerInput) =>
-    mcpStore.createMcpServer(input),
-  );
+  bind("mcp:create", (_ctx, input: McpServerInput) => {
+    const created = mcpStore.createMcpServer(input);
+    // Measure the new server's tools in the background so its first session
+    // usually needs no blocking probe (see `codemode-auto.ts`).
+    prefetchMcpToolStats([created]);
+    return created;
+  });
 
   bind("mcp:update", (_ctx, name: unknown, input: McpServerInput) => {
     const currentName = assertString(name, "mcp name");
@@ -41,6 +46,7 @@ export function registerMcpHandlers(bind: Binder): void {
       const remapped = remapEmployeeMcpRef(currentName, updated.name);
       notifyEmployeesChanged(remapped);
     }
+    if (updated) prefetchMcpToolStats([updated]);
     return updated;
   });
 

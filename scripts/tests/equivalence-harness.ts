@@ -26,6 +26,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -33,6 +34,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import * as grpc from "@grpc/grpc-js";
@@ -51,13 +53,44 @@ import {
   validateCommentsPayload,
   withComments,
 } from "../../src/main/comment-prompt";
-import { ASSISTANT_COMMENT_RESPONSE_PROMPT } from "../../src/shared/constants/prompts";
+import {
+  ASSISTANT_COMMENT_RESPONSE_PROMPT,
+  BASE_TOOL_SNIPPETS,
+  CODEMODE_TOOL_GUIDELINES,
+  TOOLS_GUIDELINES,
+  WINDOWS_TOOLS_GUIDELINES,
+} from "../../src/shared/constants/prompts";
 import {
   agentPrompt,
   splitAttachmentPrompt,
 } from "../../src/main/attachment-prompt";
 import { getDB, initDatabase } from "../../src/main/db";
 import { createTeamToolDefinitions } from "../../src/main/agent/builtin-tools";
+import {
+  CODEMODE_DECL_CHARS_THRESHOLD,
+  DEFAULT_PI_CODEMODE_MAX_WORKERS,
+  createCodemodeObserverExtension,
+  ensureCodemodeWorkerEnv,
+  isCodemodeDisabled,
+  measureToolDeclarations,
+  mcpNamespaceOf,
+  planMcpExposure,
+} from "../../src/main/agent/codemode-auto";
+import { toMcpServerEntries } from "../../src/main/agent/mcp";
+import { ensureMcpToolStats } from "../../src/main/agent/mcp-probe";
+import { getModelRuntime } from "../../src/main/agent/model-runtime";
+import { loadPiSdk } from "../../src/main/agent/pi-sdk";
+import {
+  flushMcpToolStats,
+  forgetMcpToolStat,
+  getMcpToolStats,
+  getMcpToolStatsPath,
+  mcpServerConfigHash,
+  recordMcpToolStats,
+  renameMcpToolStat,
+  resetMcpToolStatsCache,
+} from "../../src/main/agent/mcp-tool-stats";
+import { summarizeToolArgs } from "../../src/main/agent/tool-args";
 import {
   canonicalPath,
   MAX_PROJECT_DIRS,
@@ -205,6 +238,829 @@ function referenceContext(): CallContext {
   return { subscriber: nullSubscriber };
 }
 
+/** A minimal MCP Streamable-HTTP server serving `tools/list` for probe checks. */
+async function startMockMcpEndpoint(
+  tools: unknown[],
+  options: { hang?: boolean; delayMs?: number } = {},
+): Promise<{
+  url: string;
+  listCalls: () => number;
+  close: () => Promise<void>;
+}> {
+  let listCalls = 0;
+  const server = createServer((req, res) => {
+    if (options.hang) return; // accept the request and never answer
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      let message: { id?: unknown; method?: unknown } = {};
+      try {
+        message = JSON.parse(body) as typeof message;
+      } catch {
+        /* not JSON: answer an empty result below */
+      }
+      const reply = (result: unknown): void => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+      };
+      if (message.method === "initialize") {
+        reply({
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "harness-mcp", version: "0.1" },
+        });
+      } else if (message.method === "notifications/initialized") {
+        res.writeHead(202).end();
+      } else if (message.method === "tools/list") {
+        listCalls += 1;
+        if (options.delayMs) {
+          setTimeout(() => reply({ tools }), options.delayMs);
+        } else {
+          reply({ tools });
+        }
+      } else {
+        reply({});
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port =
+    typeof address === "object" && address !== null ? address.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}/mcp`,
+    listCalls: () => listCalls,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+function countJsonlFiles(root: string): number {
+  if (!existsSync(root)) return 0;
+  let count = 0;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) count += countJsonlFiles(path);
+    else if (path.endsWith(".jsonl")) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Pi codemode auto-decision (research report §6 / review §7): exposure
+ * threshold, stats cache, observer extension (stats, active-set cleanup,
+ * activation, nested imb_* guard), kill switch, worker env and the real probe
+ * against a local mock MCP endpoint.
+ */
+async function runCodemodeAutoChecks(): Promise<void> {
+  const savedCodemode = process.env["IMBOSS_CODEMODE"];
+  const savedWorkers = process.env["PI_CODEMODE_MAX_WORKERS"];
+  const savedWorkdir = process.env["IMBOSS_DATA_ROOT"] ?? "";
+  const agentRoot = join(savedWorkdir, "agent");
+  const sessionsDir = join(agentRoot, "sessions");
+  const servers: Array<{ close: () => Promise<void> }> = [];
+  const statsNames = new Set<string>();
+  const restoreEnv = (key: string, value: string | undefined): void => {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  const httpServer = (name: string, url: string) => ({
+    name,
+    description: "",
+    config: { transport: "http" as const, url, headers: {} },
+  });
+  try {
+    // --- constants / helpers ---------------------------------------------
+    check(
+      "codemode declChars threshold is 4000",
+      CODEMODE_DECL_CHARS_THRESHOLD === 4000,
+    );
+    check(
+      "codemode worker default is 8",
+      DEFAULT_PI_CODEMODE_MAX_WORKERS === 8,
+    );
+    check(
+      "MCP namespace mirrors pi-mcp (mcp__<server>, - becomes _)",
+      mcpNamespaceOf("my-server_a") === "mcp__my_server_a",
+    );
+    const measured = measureToolDeclarations([
+      {
+        name: "t",
+        description: "ab",
+        parameters: { type: "object", properties: { a: { type: "string" } } },
+      },
+    ]);
+    check(
+      "tool declaration size counts {name,description,parameters}",
+      measured.toolCount === 1 &&
+        measured.declChars ===
+          JSON.stringify({
+            name: "t",
+            description: "ab",
+            parameters: {
+              type: "object",
+              properties: { a: { type: "string" } },
+            },
+          }).length,
+    );
+
+    // --- worker env -------------------------------------------------------
+    delete process.env["PI_CODEMODE_MAX_WORKERS"];
+    ensureCodemodeWorkerEnv();
+    check(
+      "ensureCodemodeWorkerEnv sets the default 8 when unset",
+      process.env["PI_CODEMODE_MAX_WORKERS"] === "8",
+    );
+    process.env["PI_CODEMODE_MAX_WORKERS"] = "3";
+    ensureCodemodeWorkerEnv();
+    check(
+      "ensureCodemodeWorkerEnv keeps an explicit positive integer",
+      process.env["PI_CODEMODE_MAX_WORKERS"] === "3",
+    );
+    for (const bad of ["abc", "0", "-2", ""]) {
+      process.env["PI_CODEMODE_MAX_WORKERS"] = bad;
+      ensureCodemodeWorkerEnv();
+      check(
+        `ensureCodemodeWorkerEnv replaces invalid value ${JSON.stringify(bad)}`,
+        process.env["PI_CODEMODE_MAX_WORKERS"] === "8",
+      );
+    }
+    restoreEnv("PI_CODEMODE_MAX_WORKERS", savedWorkers);
+
+    // --- stats cache ------------------------------------------------------
+    check(
+      "codemode stats file lives under the agent root",
+      getMcpToolStatsPath() === join(agentRoot, "mcp-tool-stats.json"),
+    );
+    const statsName = "harness-stats";
+    statsNames.add(statsName);
+    forgetMcpToolStat(statsName);
+    await flushMcpToolStats();
+    const firstRecord = {
+      toolCount: 2,
+      declChars: 1234,
+      demotedCount: 0,
+      configHash: "hash-a",
+    };
+    check(
+      "recordMcpToolStats stores a new measurement",
+      recordMcpToolStats(statsName, firstRecord) === true,
+    );
+    check(
+      "recordMcpToolStats skips an unchanged measurement",
+      recordMcpToolStats(statsName, firstRecord) === false,
+    );
+    await flushMcpToolStats();
+    const statsFile = JSON.parse(
+      readFileSync(getMcpToolStatsPath(), "utf8"),
+    ) as {
+      version?: unknown;
+      servers?: Record<string, Record<string, unknown>>;
+    };
+    check(
+      "stats file is written as version 1 JSON",
+      statsFile.version === 1 &&
+        statsFile.servers?.[statsName]?.["declChars"] === 1234,
+    );
+    resetMcpToolStatsCache();
+    check(
+      "stats reload from disk after a cache reset",
+      getMcpToolStats(statsName)?.declChars === 1234,
+    );
+    writeFileSync(getMcpToolStatsPath(), "{ not json", "utf8");
+    resetMcpToolStatsCache();
+    check(
+      "a corrupt stats file degrades to an empty cache",
+      getMcpToolStats(statsName) === undefined,
+    );
+    recordMcpToolStats(statsName, firstRecord);
+    renameMcpToolStat(statsName, "harness-stats-renamed");
+    statsNames.add("harness-stats-renamed");
+    check(
+      "renameMcpToolStat moves the entry",
+      getMcpToolStats(statsName) === undefined &&
+        getMcpToolStats("harness-stats-renamed")?.declChars === 1234,
+    );
+    check(
+      "forgetMcpToolStat removes the entry",
+      forgetMcpToolStat("harness-stats-renamed") === true &&
+        getMcpToolStats("harness-stats-renamed") === undefined,
+    );
+
+    // --- exposure plan ----------------------------------------------------
+    const planBig = httpServer("harness-plan-big", "http://127.0.0.1:1/big");
+    const planSmall = httpServer(
+      "harness-plan-small",
+      "http://127.0.0.1:1/small",
+    );
+    for (const name of [planBig.name, planSmall.name]) {
+      statsNames.add(name);
+      forgetMcpToolStat(name);
+    }
+    const unknownPlan = planMcpExposure([planBig, planSmall]);
+    check(
+      "unknown servers stay direct and leave codemode unavailable",
+      unknownPlan.decisions.every((d) => d.exposure === "direct") &&
+        unknownPlan.available === false,
+    );
+    const recordPlan = (
+      server: typeof planBig,
+      declChars: number,
+      extra: {
+        demotedCount?: number;
+        probeFailed?: boolean;
+        configHash?: string;
+      } = {},
+    ) =>
+      recordMcpToolStats(server.name, {
+        toolCount: 3,
+        declChars,
+        demotedCount: extra.demotedCount ?? 0,
+        configHash: extra.configHash ?? mcpServerConfigHash(server),
+        ...(extra.probeFailed ? { probeFailed: true } : {}),
+      });
+    recordPlan(planBig, 3999);
+    const below = planMcpExposure([planBig]);
+    check(
+      "declChars 3999 keeps direct exposure",
+      below.decisions[0]?.exposure === "direct" && below.available === false,
+    );
+    recordPlan(planBig, 4000);
+    const atThreshold = planMcpExposure([planBig]);
+    check(
+      "declChars 4000 switches to codemode exposure and makes codemode available",
+      atThreshold.decisions[0]?.exposure === "codemode" &&
+        atThreshold.available === true,
+    );
+    const changedConfig = {
+      ...planBig,
+      config: { ...planBig.config, headers: { "X-Test": "1" } },
+    };
+    check(
+      "a changed config hash makes the stats unknown again (direct)",
+      planMcpExposure([changedConfig]).decisions[0]?.exposure === "direct",
+    );
+    recordPlan(planBig, 9000, { probeFailed: true });
+    const failedProbePlan = planMcpExposure([planBig]);
+    check(
+      "a failed probe forces direct and drops the stale numbers",
+      failedProbePlan.decisions[0]?.exposure === "direct" &&
+        failedProbePlan.decisions[0]?.declChars === 0 &&
+        failedProbePlan.decisions[0]?.reason.includes("probe failed"),
+    );
+    recordPlan(planSmall, 100, { demotedCount: 1 });
+    const demotedOnly = planMcpExposure([planSmall]);
+    check(
+      "a demoted tool makes codemode available without changing exposure",
+      demotedOnly.decisions[0]?.exposure === "direct" &&
+        demotedOnly.available === true,
+    );
+    const changedSmall = {
+      ...planSmall,
+      config: { ...planSmall.config, headers: { "X-Test": "1" } },
+    };
+    const staleSmall = planMcpExposure([changedSmall]);
+    check(
+      "stale stats (config changed) zero the demoted count so codemode stays unavailable",
+      staleSmall.decisions[0]?.exposure === "direct" &&
+        staleSmall.decisions[0]?.demotedCount === 0 &&
+        staleSmall.available === false,
+    );
+    recordPlan(planSmall, 100, { demotedCount: 1, probeFailed: true });
+    const failedDemoted = planMcpExposure([planSmall]);
+    check(
+      "a failed probe zeroes a cached demoted count too",
+      failedDemoted.decisions[0]?.demotedCount === 0 &&
+        failedDemoted.available === false,
+    );
+    recordPlan(planBig, 9000);
+    process.env["IMBOSS_CODEMODE"] = "off";
+    const disabledPlan = planMcpExposure([planBig, planSmall]);
+    check(
+      "kill switch (IMBOSS_CODEMODE=off) forces direct exposure and hides codemode",
+      isCodemodeDisabled() === true &&
+        disabledPlan.decisions.every((d) => d.exposure === "direct") &&
+        disabledPlan.available === false,
+    );
+    restoreEnv("IMBOSS_CODEMODE", savedCodemode);
+    for (const name of [planBig.name, planSmall.name]) forgetMcpToolStat(name);
+
+    // --- mcp entry mapping ------------------------------------------------
+    const mapped = toMcpServerEntries([planBig, planSmall], {}, (name) =>
+      name === planBig.name ? "codemode" : "direct",
+    );
+    check(
+      "toMcpServerEntries writes the exposure explicitly",
+      mapped[0]?.config.exposure === "codemode" &&
+        mapped[1]?.config.exposure === "direct" &&
+        toMcpServerEntries([planBig], {})[0]?.config.exposure === "direct",
+    );
+
+    // --- prompt constants / tool-args ------------------------------------
+    check(
+      "codemode has a [tools] snippet",
+      BASE_TOOL_SNIPPETS["codemode"] ===
+        "Run JavaScript that calls other tools",
+    );
+    check(
+      "codemode guidelines are separate from the frozen platform lists",
+      CODEMODE_TOOL_GUIDELINES.length > 0 &&
+        CODEMODE_TOOL_GUIDELINES.every(
+          (line) =>
+            !TOOLS_GUIDELINES.includes(line) &&
+            !WINDOWS_TOOLS_GUIDELINES.includes(line),
+        ),
+    );
+    const promptBase = {
+      personaParts: ["## Persona\n\nBe brief."],
+      isAssistant: false,
+      name: "Ada",
+      role: "Researcher",
+      employeeId: 7,
+      chatId: 42,
+      fromChatId: null,
+      directChat: false,
+    };
+    const withCodemodePrompt = buildEmployeeSystemPrompt({
+      ...promptBase,
+      toolEntries: [
+        { name: "read", snippet: "Read file contents" },
+        { name: "codemode", snippet: BASE_TOOL_SNIPPETS["codemode"] ?? "" },
+      ],
+      toolsGuidelines: [...TOOLS_GUIDELINES, ...CODEMODE_TOOL_GUIDELINES],
+    });
+    const withoutCodemodePrompt = buildEmployeeSystemPrompt({
+      ...promptBase,
+      toolEntries: [{ name: "read", snippet: "Read file contents" }],
+      toolsGuidelines: [...TOOLS_GUIDELINES],
+    });
+    check(
+      "codemode adds its [tools] line and guidelines only when enabled",
+      withCodemodePrompt.includes(
+        "- codemode: Run JavaScript that calls other tools",
+      ) &&
+        withCodemodePrompt.includes(CODEMODE_TOOL_GUIDELINES[0] ?? "") &&
+        !withoutCodemodePrompt.includes("- codemode:") &&
+        !withoutCodemodePrompt.includes("Use codemode to batch"),
+    );
+    const codemodeSummary = summarizeToolArgs("codemode", {
+      code: "\n  const a = await tools.read({ path: 'x' });\nconst b = 2;",
+    });
+    check(
+      "tool-args summarizes a codemode script by first line and length",
+      codemodeSummary.includes("const a = await tools.read") &&
+        codemodeSummary.includes("chars") &&
+        !codemodeSummary.includes("const b = 2"),
+      codemodeSummary,
+    );
+    const longLine = summarizeToolArgs("codemode", {
+      code: `${"x".repeat(400)}\nnext`,
+    });
+    check(
+      "tool-args caps the codemode first line",
+      longLine.includes("…") && longLine.length <= 160,
+    );
+    check(
+      "tool-args returns empty for a codemode call without code",
+      summarizeToolArgs("codemode", {}) === "",
+    );
+
+    // --- observer extension (fake ExtensionAPI) ---------------------------
+    const obsServer = httpServer("harness-obs", "http://127.0.0.1:1/obs");
+    statsNames.add(obsServer.name);
+    forgetMcpToolStat(obsServer.name);
+    const obsNamespace = mcpNamespaceOf(obsServer.name);
+    type FakeTool = {
+      name: string;
+      description?: string;
+      parameters?: unknown;
+      exposure: string;
+      namespace?: { name: string };
+    };
+    const obsTools: FakeTool[] = [
+      { name: "read", exposure: "direct" },
+      { name: "codemode", exposure: "model-only" },
+      {
+        name: `${obsNamespace}__big`,
+        description: "B".repeat(4500),
+        parameters: {},
+        exposure: "direct",
+        namespace: { name: obsNamespace },
+      },
+      {
+        name: `${obsNamespace}__flat`,
+        description: "flat",
+        parameters: {},
+        exposure: "deferred",
+        namespace: { name: obsNamespace },
+      },
+      {
+        name: `${obsNamespace}__demoted`,
+        description: "demoted",
+        parameters: {},
+        exposure: "codemode",
+        namespace: { name: obsNamespace },
+      },
+    ];
+    let activeNames = [
+      "read",
+      "codemode",
+      `${obsNamespace}__big`,
+      `${obsNamespace}__flat`,
+      `${obsNamespace}__demoted`,
+    ];
+    const handlers: Record<string, Array<(event: unknown) => unknown>> = {};
+    const fakePi = {
+      on: (event: string, handler: (payload: unknown) => unknown): void => {
+        (handlers[event] ??= []).push(handler);
+      },
+      getAllTools: () => obsTools,
+      getActiveTools: () => [...activeNames],
+      setActiveTools: (names: string[]): void => {
+        activeNames = [...names];
+      },
+    };
+    const observer = createCodemodeObserverExtension({
+      servers: [obsServer],
+    });
+    (observer as (api: unknown) => void)(fakePi);
+    await handlers["before_agent_start"]?.[0]?.({});
+    check(
+      "observer cleans non-declarable tools from the active set and records stats",
+      JSON.stringify(activeNames) ===
+        JSON.stringify(["read", "codemode", `${obsNamespace}__big`]) &&
+        getMcpToolStats(obsServer.name)?.toolCount === 3 &&
+        getMcpToolStats(obsServer.name)?.demotedCount === 1 &&
+        (getMcpToolStats(obsServer.name)?.declChars ?? 0) >= 4500,
+    );
+    // Activation on the first request: no codemode active yet, big tools measured.
+    activeNames = ["read", `${obsNamespace}__big`];
+    await handlers["before_agent_start"]?.[0]?.({});
+    check(
+      "observer activates codemode when a server's tools cross the threshold",
+      activeNames.includes("codemode") &&
+        activeNames.includes(`${obsNamespace}__big`),
+    );
+    // turn_start repeats the cleanup for a server that connected mid-run.
+    activeNames = ["read", "codemode", `${obsNamespace}__flat`];
+    await handlers["turn_start"]?.[0]?.({});
+    check(
+      "turn_start cleanup drops a mid-run activated codemode-exposed tool",
+      JSON.stringify(activeNames) === JSON.stringify(["read", "codemode"]),
+    );
+    const nestedBlocked = (await handlers["tool_call"]?.[0]?.({
+      toolName: "imb_ask",
+      input: {},
+      toolCallId: "c1/1",
+      parentToolCallId: "c1",
+    })) as { block?: boolean; reason?: string } | undefined;
+    const directAllowed = await handlers["tool_call"]?.[0]?.({
+      toolName: "imb_ask",
+      input: {},
+      toolCallId: "c2",
+    });
+    const nestedReadAllowed = await handlers["tool_call"]?.[0]?.({
+      toolName: "read",
+      input: {},
+      toolCallId: "c3/1",
+      parentToolCallId: "c3",
+    });
+    check(
+      "tool_call guard blocks only imb_* calls made from a script",
+      nestedBlocked?.block === true &&
+        typeof nestedBlocked.reason === "string" &&
+        nestedBlocked.reason.includes("imb_ask") &&
+        directAllowed === undefined &&
+        nestedReadAllowed === undefined,
+    );
+    forgetMcpToolStat(obsServer.name);
+
+    // --- real probe against a mock MCP endpoint ---------------------------
+    const mockTools = [
+      {
+        name: "small",
+        description: "small tool",
+        inputSchema: { type: "object", properties: { q: { type: "string" } } },
+      },
+      {
+        name: "big",
+        description: "B".repeat(5000),
+        inputSchema: { type: "object", properties: { x: { type: "string" } } },
+      },
+      {
+        name: "weird",
+        description: "a provider-rejected parameter name",
+        inputSchema: {
+          type: "object",
+          properties: { $vectorSearch: { type: "string" } },
+        },
+      },
+    ];
+    const mock = await startMockMcpEndpoint(mockTools);
+    servers.push(mock);
+    const mockServer = httpServer("harness-mock", mock.url);
+    statsNames.add(mockServer.name);
+    forgetMcpToolStat(mockServer.name);
+    const sessionsBefore = countJsonlFiles(sessionsDir);
+    await ensureMcpToolStats([mockServer]);
+    await flushMcpToolStats();
+    const mockStats = getMcpToolStats(mockServer.name);
+    const expectedDecl = measureToolDeclarations(
+      mockTools.map((tool) => ({
+        name: `mcp__harness_mock__${tool.name}`,
+        description: tool.description,
+        parameters: tool.inputSchema,
+      })),
+    ).declChars;
+    check(
+      "probe measures a real tools/list (count, declaration size, demoted tools)",
+      mockStats?.toolCount === 3 &&
+        mockStats.declChars === expectedDecl &&
+        mockStats.demotedCount === 1 &&
+        mockStats.probeFailed === undefined &&
+        mockStats.configHash === mcpServerConfigHash(mockServer),
+      JSON.stringify({ got: mockStats?.declChars, expectedDecl }),
+    );
+    check(
+      "probe does not create session files",
+      countJsonlFiles(sessionsDir) === sessionsBefore,
+    );
+    const mockPlan = planMcpExposure([mockServer]);
+    check(
+      "a large probed server is exposed through codemode",
+      mockPlan.decisions[0]?.exposure === "codemode" &&
+        mockPlan.available === true,
+    );
+    await ensureMcpToolStats([mockServer]);
+    check(
+      "cached stats prevent another probe",
+      mock.listCalls() === 1,
+      `tools/list calls: ${mock.listCalls()}`,
+    );
+    const reconfigServer = {
+      ...mockServer,
+      config: {
+        ...mockServer.config,
+        headers: { "X-Test": "1" },
+      },
+    };
+    await ensureMcpToolStats([reconfigServer]);
+    check(
+      "a config change triggers a fresh probe",
+      mock.listCalls() === 2 &&
+        getMcpToolStats(mockServer.name)?.configHash ===
+          mcpServerConfigHash(reconfigServer),
+    );
+
+    const deadServer = httpServer("harness-dead", "http://127.0.0.1:1/mcp");
+    statsNames.add(deadServer.name);
+    forgetMcpToolStat(deadServer.name);
+    await ensureMcpToolStats([deadServer], { timeoutMs: 2000 });
+    check(
+      "an unreachable server records a failed probe and stays direct",
+      getMcpToolStats(deadServer.name)?.probeFailed === true &&
+        planMcpExposure([deadServer]).decisions[0]?.exposure === "direct",
+    );
+
+    const hanging = await startMockMcpEndpoint([], { hang: true });
+    servers.push(hanging);
+    const hangServer = httpServer("harness-hang", hanging.url);
+    statsNames.add(hangServer.name);
+    forgetMcpToolStat(hangServer.name);
+    const hangStarted = Date.now();
+    await ensureMcpToolStats([hangServer], { timeoutMs: 250 });
+    const hangElapsed = Date.now() - hangStarted;
+    check(
+      "a hanging server is bounded by the whole-probe budget",
+      getMcpToolStats(hangServer.name)?.probeFailed === true &&
+        hangElapsed < 1000,
+      `elapsed ${hangElapsed} ms`,
+    );
+
+    // A probe for an outdated config must not overwrite the newer config's stats.
+    const slowMock = await startMockMcpEndpoint(
+      [
+        {
+          name: "slow",
+          description: "S".repeat(5000),
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+      { delayMs: 400 },
+    );
+    servers.push(slowMock);
+    const fastMock = await startMockMcpEndpoint([
+      {
+        name: "fast",
+        description: "small tool",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ]);
+    servers.push(fastMock);
+    const raceA = httpServer("harness-race", slowMock.url);
+    const raceB = httpServer("harness-race", fastMock.url);
+    statsNames.add(raceA.name);
+    forgetMcpToolStat(raceA.name);
+    const slowEnsure = ensureMcpToolStats([raceA], { timeoutMs: 2000 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const fastEnsure = ensureMcpToolStats([raceB], { timeoutMs: 2000 });
+    await Promise.all([slowEnsure, fastEnsure]);
+    await flushMcpToolStats();
+    const raceStats = getMcpToolStats(raceA.name);
+    check(
+      "an outdated probe does not overwrite a newer config's stats",
+      raceStats?.configHash === mcpServerConfigHash(raceB) &&
+        raceStats?.declChars ===
+          measureToolDeclarations([
+            {
+              name: "mcp__harness_race__fast",
+              description: "small tool",
+              parameters: { type: "object", properties: {} },
+            },
+          ]).declChars,
+    );
+
+    // The observer's active-set cleanup against the real Pi SDK: a transcript
+    // that recorded an old MCP tool whose server is now codemode-exposed (its
+    // tool registered late) must end up with that tool out of the active set.
+    {
+      const pi = await loadPiSdk();
+      const sdkDir = join(agentRoot, "harness-codemode-sdk");
+      mkdirSync(sdkDir, { recursive: true });
+      const sessionCwd = sdkDir;
+      const sessionFile = join(sdkDir, "session.jsonl");
+      const recordedNames = [
+        "read",
+        "bash",
+        "edit",
+        "write",
+        "codemode",
+        "mcp__harness_obs_sdk__stale",
+      ].map((name) => ({
+        name,
+        description: "recorded",
+        parameters: { type: "object" },
+      }));
+      writeFileSync(
+        sessionFile,
+        `${JSON.stringify({
+          type: "session",
+          version: 3,
+          id: "harness-codemode-cleanup",
+          timestamp: new Date().toISOString(),
+          cwd: sessionCwd,
+        })}\n${JSON.stringify({
+          type: "message",
+          id: "m1",
+          parentId: null,
+          timestamp: new Date().toISOString(),
+          message: {
+            role: "system",
+            content: "",
+            sections: { preamble: "x" },
+            toolsAdded: recordedNames,
+            timestamp: Date.now(),
+          },
+        })}\n`,
+        "utf8",
+      );
+      const obsSdkServer = httpServer(
+        "harness-obs-sdk",
+        "http://127.0.0.1:1/obs-sdk",
+      );
+      statsNames.add(obsSdkServer.name);
+      forgetMcpToolStat(obsSdkServer.name);
+      const lateToolName = "mcp__harness_obs_sdk__stale";
+      const lateMcpExtension = (api: unknown): void => {
+        const typed = api as {
+          on: (event: string, handler: () => void) => void;
+          registerTool: (tool: unknown) => void;
+        };
+        typed.on("session_start", () => {
+          setTimeout(() => {
+            typed.registerTool({
+              name: lateToolName,
+              description: "late tool",
+              parameters: { type: "object", properties: {} },
+              exposure: "codemode",
+              namespace: { name: "mcp__harness_obs_sdk" },
+              execute: async () => ({
+                content: [{ type: "text", text: "ok" }],
+              }),
+            });
+          }, 60);
+        });
+      };
+      const sdkSettingsManager = pi.SettingsManager.inMemory({});
+      const sdkResourceLoader = new pi.DefaultResourceLoader({
+        cwd: sessionCwd,
+        agentDir: agentRoot,
+        settingsManager: sdkSettingsManager,
+        extensionFactories: [
+          lateMcpExtension as never,
+          createCodemodeObserverExtension({ servers: [obsSdkServer] }),
+          pi.createCodemodeExtension({ models: false }),
+        ],
+      });
+      await sdkResourceLoader.reload();
+      const sdkModelRuntime = await getModelRuntime();
+      const sdkSessionManager = pi.SessionManager.open(
+        sessionFile,
+        sdkDir,
+        sessionCwd,
+      );
+      const created = await pi.createAgentSession({
+        cwd: sessionCwd,
+        agentDir: agentRoot,
+        modelRuntime: sdkModelRuntime,
+        resourceLoader: sdkResourceLoader,
+        sessionManager: sdkSessionManager,
+        settingsManager: sdkSettingsManager,
+        tools: ["+codemode"],
+      });
+      const sdkSession = created.session;
+      await sdkSession.bindExtensions({});
+      const waitUntil = Date.now() + 2000;
+      while (
+        Date.now() < waitUntil &&
+        !sdkSession.getActiveToolNames().includes(lateToolName)
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      check(
+        "SDK regression setup: a transcript-restored codemode-exposed tool activates when registered late",
+        sdkSession.getActiveToolNames().includes(lateToolName),
+      );
+      const internals = sdkSession as unknown as {
+        extensionRunner: {
+          emitBeforeAgentStart: (
+            trigger: unknown,
+            options: unknown,
+          ) => Promise<unknown>;
+          emit: (event: unknown) => Promise<unknown>;
+        };
+        _currentBaseSystemPromptOptions: () => unknown;
+      };
+      await internals.extensionRunner.emitBeforeAgentStart(
+        { type: "message", messageType: "prompt" },
+        internals._currentBaseSystemPromptOptions(),
+      );
+      check(
+        "observer before_agent_start drops the transcript-restored codemode-exposed tool from the active set",
+        !sdkSession.getActiveToolNames().includes(lateToolName) &&
+          sdkSession.getActiveToolNames().includes("read") &&
+          sdkSession.getActiveToolNames().includes("codemode"),
+      );
+      (
+        sdkSession as unknown as {
+          setActiveToolsByName: (names: string[]) => void;
+        }
+      ).setActiveToolsByName([
+        ...sdkSession.getActiveToolNames(),
+        lateToolName,
+      ]);
+      await internals.extensionRunner.emit({ type: "turn_start" });
+      check(
+        "observer turn_start drops a mid-run activated codemode-exposed tool",
+        !sdkSession.getActiveToolNames().includes(lateToolName),
+      );
+      try {
+        await internals.extensionRunner.emit({
+          type: "session_shutdown",
+          reason: "quit",
+        });
+      } catch {
+        /* best-effort teardown of the throwaway session */
+      }
+      sdkSession.dispose();
+      rmSync(sdkDir, { recursive: true, force: true });
+      forgetMcpToolStat(obsSdkServer.name);
+    }
+
+    process.env["IMBOSS_CODEMODE"] = "off";
+    const skipServer = httpServer("harness-skip", mock.url);
+    statsNames.add(skipServer.name);
+    forgetMcpToolStat(skipServer.name);
+    const callsBeforeSkip = mock.listCalls();
+    await ensureMcpToolStats([skipServer]);
+    check(
+      "the kill switch skips probing (no stats stored)",
+      getMcpToolStats(skipServer.name) === undefined &&
+        mock.listCalls() === callsBeforeSkip,
+    );
+    restoreEnv("IMBOSS_CODEMODE", savedCodemode);
+  } finally {
+    restoreEnv("IMBOSS_CODEMODE", savedCodemode);
+    restoreEnv("PI_CODEMODE_MAX_WORKERS", savedWorkers);
+    for (const name of statsNames) forgetMcpToolStat(name);
+    await flushMcpToolStats();
+    for (const server of servers) await server.close();
+  }
+}
+
 async function main(): Promise<void> {
   const suite = readSuite();
   const dataRoot = mkdtempSync(join(tmpdir(), "imboss-equivalence-"));
@@ -246,6 +1102,11 @@ async function main(): Promise<void> {
     // new `preamble` revision — the whole system prompt — on every change), and
     // the two role variants must stay distinct.
     runSystemPromptDeterminismChecks();
+
+    // Automatic Pi codemode decision for MCP servers: stats cache, exposure
+    // threshold, observer extension (stats, cleanup, activation, imb_* guard),
+    // kill switch and the real probe against a local mock MCP endpoint.
+    await runCodemodeAutoChecks();
 
     await seed(handlers);
 

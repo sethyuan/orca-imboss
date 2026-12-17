@@ -323,12 +323,14 @@ export const RESPONSE_LANGUAGE_PROMPT = `## Response Language
 Always reply in the language the user (the boss) uses in their messages. Match the user's language naturally, even when the conversation, tools, or code are in another language.`;
 
 /**
- * One-line snippets for the SDK core tools (used verbatim in `[tools]`).
+ * One-line snippets for the SDK core tools and Pi's `codemode` tool (used
+ * verbatim in `[tools]`).
  *
  * `powershell` is listed here even though the tool is only ever *active* on
  * Windows: the lookup is by active tool name (`session.ts`
  * `buildEmployeeToolEntries`), so the entry is inert on macOS/Linux. Keeping it
  * app-owned makes its wording match `bash`'s and independent of the SDK default.
+ * `codemode` is listed only when the session has it active (`codemodeAvailable`).
  */
 export const BASE_TOOL_SNIPPETS: Record<string, string> = {
   read: "Read file contents",
@@ -337,6 +339,7 @@ export const BASE_TOOL_SNIPPETS: Record<string, string> = {
     "Execute PowerShell commands (Get-ChildItem, Select-String, etc.)",
   edit: "Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
   write: "Create or overwrite files",
+  codemode: "Run JavaScript that calls other tools",
 };
 
 /**
@@ -391,4 +394,14 @@ export const TOOLS_GUIDELINES: readonly string[] = [
 export const WINDOWS_TOOLS_GUIDELINES: readonly string[] = [
   ...WINDOWS_SHELL_GUIDELINES,
   ...COMMON_TOOLS_GUIDELINES,
+];
+
+/**
+ * Extra `[tools]` Guidelines bullets for sessions that have the `codemode`
+ * tool (`codemodeAvailable`). Kept out of the frozen platform lists above so
+ * every other session's prompt stays byte-identical.
+ */
+export const CODEMODE_TOOL_GUIDELINES: readonly string[] = [
+  "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output in a script instead of many separate tool calls.",
+  "Codemode scripts must only call read/bash/edit/write and MCP tools; call `imb_*` tools directly as normal tool calls, never from inside a script.",
 ];

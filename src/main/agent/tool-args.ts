@@ -57,6 +57,9 @@ const PRIORITY_KEYS = [
 /** Keys whose string values are paths (home shortened to `~`). */
 const PATH_KEYS = new Set(["path", "file_path", "cwd", "dir", "directory"]);
 
+/** Length of the codemode script's first line shown in the collapsed summary. */
+const CODEMODE_FIRST_LINE = 80;
+
 /**
  * One-line summary of a tool call's arguments. Never throws: malformed input
  * degrades to an empty string.
@@ -201,6 +204,24 @@ function summarizeKnown(
       const instruction = text(record.instruction);
       const suffix = instruction ? `${instruction.length} chars` : "";
       return [target, suffix].filter((part) => part.length > 0).join(" · ");
+    }
+    case "codemode": {
+      const code = text(record.code);
+      if (!code) return "";
+      const firstLine =
+        code
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .find((line) => line.length > 0) ?? "";
+      const summary = firstLine
+        ? truncate(normalizeWhitespace(firstLine), CODEMODE_FIRST_LINE)
+        : "";
+      return truncate(
+        [summary, `${code.length} chars`]
+          .filter((part) => part.length > 0)
+          .join(" · "),
+        MAX_SUMMARY,
+      );
     }
     default:
       return null;

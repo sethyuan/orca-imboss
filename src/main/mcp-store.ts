@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "fs";
 import { dirname, join } from "path";
+import { forgetMcpToolStat, renameMcpToolStat } from "./agent/mcp-tool-stats";
 import { getAgentRoot } from "./data-dir";
 
 /**
@@ -131,6 +132,8 @@ export function createMcpServer(input: McpServerInput): McpServer {
   }
   servers[name] = toFileEntry(config, description, undefined);
   saveDoc(root, servers);
+  // A stats entry left under this name by an earlier server no longer applies.
+  forgetMcpToolStat(name);
   return { name, description, config };
 }
 
@@ -164,6 +167,7 @@ export function updateMcpServer(
   delete servers[currentName];
   servers[name] = toFileEntry(config, description, previous);
   saveDoc(root, servers);
+  if (name !== currentName) renameMcpToolStat(currentName, name);
   return { name, description, config };
 }
 
@@ -173,6 +177,7 @@ export function deleteMcpServer(name: string): boolean {
   if (!Object.prototype.hasOwnProperty.call(servers, name)) return false;
   delete servers[name];
   saveDoc(root, servers);
+  forgetMcpToolStat(name);
   return true;
 }
 

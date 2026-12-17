@@ -1,5 +1,6 @@
 import type {
   AgentSessionEvent,
+  ExtensionFactory,
   ModelRuntime,
   AgentSession as PiAgentSession,
   SessionManager,
@@ -8,6 +9,7 @@ import { ASSISTANT_ID } from "@shared/constants/employees";
 import {
   ASSISTANT_SYSTEM_PROMPT,
   BASE_TOOL_SNIPPETS,
+  CODEMODE_TOOL_GUIDELINES,
   TOOLS_GUIDELINES,
   WINDOWS_TOOLS_GUIDELINES,
 } from "@shared/constants/prompts";
@@ -43,10 +45,19 @@ import {
   materializeBuiltinSkills,
 } from "./builtin-skills";
 import { createTeamToolDefinitions } from "./builtin-tools";
+import {
+  createCodemodeObserverExtension,
+  ensureCodemodeWorkerEnv,
+  isCodemodeDisabled,
+  logMcpExposureChanges,
+  planMcpExposure,
+} from "./codemode-auto";
 import { resetCronSessionFile } from "./cron-session";
 import { buildEmployeeSystemPrompt } from "./employee-prompt";
 import { INTERRUPT_MARKER } from "./interrupt-marker";
 import { toMcpServerEntries } from "./mcp";
+import { ensureMcpToolStats } from "./mcp-probe";
+import type { McpAutoExposure } from "./mcp-tool-stats";
 import { getModelRuntime, resolveModel } from "./model-runtime";
 import {
   canonicalPath,
@@ -138,12 +149,23 @@ interface SessionSpec {
   systemPrompt: string;
   /** Raw `employee.mcp` (sorted) — includes built-in tool opt-in markers. */
   mcpServerNames: string[];
-  /** Effective MCP server definitions (full transport/config), sorted by name. */
+  /**
+   * Effective MCP server definitions (full transport/config), sorted by name.
+   * `exposure` is the app's automatic decision for this server (see
+   * `codemode-auto.ts`), part of the hash so a changed decision rebuilds.
+   */
   mcpServers: Array<{
     name: string;
     transport: McpTransport;
+    exposure: McpAutoExposure;
     config: McpConfig;
   }>;
+  /**
+   * Whether this session gets the `codemode` tool: any selected server with
+   * `codemode` exposure or demoted tools. Drives `[tools]`, the codemode
+   * guidelines and `tools: ["+codemode"]`; part of the hash.
+   */
+  codemodeAvailable: boolean;
   /** Raw `agent.userEnv` setting value (drives shell/MCP subprocess env). */
   userEnv: string | null;
   /** Installed skills (global dir), sorted by name. */
@@ -496,6 +518,23 @@ export class AgentSession {
       .filter((server) => employeeMcp.includes(server.name))
       .sort((a, b) => a.name.localeCompare(b.name));
 
+    // Exposure (direct vs codemode) is decided from measured tool sizes before
+    // the session is built: unknown or config-changed servers are probed now
+    // (bounded, parallel, failures fall back to direct), so even the first
+    // session of a new server decides from its real tools/list.
+    const codemodeDisabled = isCodemodeDisabled();
+    if (!codemodeDisabled) await ensureMcpToolStats(mcpServers);
+    const codemodePlan = planMcpExposure(mcpServers, {
+      disabled: codemodeDisabled,
+    });
+    logMcpExposureChanges(codemodePlan.decisions);
+    const exposureByName = new Map(
+      codemodePlan.decisions.map((decision) => [
+        decision.name,
+        decision.exposure,
+      ]),
+    );
+
     const installedSkills = await listSkills();
     const skills = installedSkills
       .map((skill) => ({
@@ -541,8 +580,10 @@ export class AgentSession {
       mcpServers: mcpServers.map((server) => ({
         name: server.name,
         transport: server.config.transport,
+        exposure: exposureByName.get(server.name) ?? "direct",
         config: server.config,
       })),
+      codemodeAvailable: codemodePlan.available,
       userEnv: getSetting(SettingKeys.UserEnv),
       skills,
       employeeSkills,
@@ -559,15 +600,27 @@ export class AgentSession {
   ): Promise<void> {
     const { spec, model, modelRuntime, mcpServers } = composed;
     const cwd = spec.cwd;
+    const codemodeDisabled = isCodemodeDisabled();
+
+    // The codemode worker pool is shared by every session in this process;
+    // set its default before the first session can run a script.
+    ensureCodemodeWorkerEnv();
 
     // Per-employee MCP scoping: the SDK MCP extension connects every server its
     // `loadConfig` returns, so this build only hands it the servers selected by
     // this employee. The extension is created per session build and reconnects
     // when the composition signature changes.
     const userEnv = readUserEnv();
+    const exposureByServer = new Map(
+      spec.mcpServers.map((server) => [server.name, server.exposure]),
+    );
     const mcpExtension = pi.createMcpExtension({
       loadConfig: () => ({
-        servers: toMcpServerEntries(mcpServers, userEnv),
+        servers: toMcpServerEntries(
+          mcpServers,
+          userEnv,
+          (name) => exposureByServer.get(name) ?? "direct",
+        ),
         errors: [],
       }),
     });
@@ -589,11 +642,12 @@ export class AgentSession {
       : [];
     const customTools: AnyPiTool[] = [...shellTools, ...teamTools];
 
-    // Base built-in tools are pinned through the in-memory `defaultTools`
-    // setting instead of the `tools` allowlist: an allowlist would filter out
-    // extension-registered MCP tools entirely, so direct MCP tools would never
-    // become active. Custom tools and direct MCP tools auto-activate on
-    // registration; only these base names are enabled initially.
+    // Base built-in tool names for the generated `Available tools:` block. The
+    // SDK's own default selection (`DEFAULT_TOOL_NAMES`) is the same list;
+    // Windows `powershell` comes from the shell tool definition in
+    // `customTools`, which replaces the built-in one. Do not pin `defaultTools`
+    // through `applyOverrides`: `resourceLoader.reload()` below re-reads
+    // settings from storage and drops such an in-memory override anyway.
     const isWindows = process.platform === "win32";
     const defaultToolNames = [
       "read",
@@ -604,9 +658,11 @@ export class AgentSession {
     ];
     // Source of the generated `Available tools:` block. MCP tools are not listed
     // here (their servers connect only after this prompt is built); the model
-    // still receives their full tool declarations once they do.
+    // still receives their full tool declarations once they do. `codemode` is
+    // listed when this session uses it (`codemodeAvailable`).
     const activeToolNames = [
       ...defaultToolNames,
+      ...(spec.codemodeAvailable ? ["codemode"] : []),
       ...customTools.map((tool) => tool.name),
     ];
 
@@ -629,7 +685,6 @@ export class AgentSession {
         (name) => `-${join(getAgentsSkillsDir(), name)}`,
       ),
     });
-    settingsManager.applyOverrides({ defaultTools: defaultToolNames });
 
     // Enumeration of the active tools for this employee-session's `[tools]`
     // block: the SDK core tools use their base snippets; team `imb_*` tools use
@@ -641,9 +696,14 @@ export class AgentSession {
     // `prompts.ts`). Resolved here, like `toolEntries`, so the formatter stays
     // platform-agnostic. `isWindows` is a process constant (mirroring `today`),
     // so it never enters the session spec/hash.
-    const toolsGuidelines = isWindows
+    const baseGuidelines = isWindows
       ? WINDOWS_TOOLS_GUIDELINES
       : TOOLS_GUIDELINES;
+    // The codemode bullets are appended only when this session has codemode;
+    // the frozen platform lists above stay untouched for every other session.
+    const toolsGuidelines = spec.codemodeAvailable
+      ? [...baseGuidelines, ...CODEMODE_TOOL_GUIDELINES]
+      : baseGuidelines;
 
     // Every employee session goes fully custom (decision 8): the SDK base
     // prompt is dropped and the app builds the identity block, role block,
@@ -708,9 +768,16 @@ export class AgentSession {
       ...(spec.isAssistant
         ? { additionalSkillPaths: [getBuiltinSkillsDir()] }
         : {}),
-      // Built-in extensions are opt-in for SDK hosts; add the MCP extension so
-      // this session connects the employee's servers.
-      extensionFactories: [mcpExtension],
+      // Built-in extensions are opt-in for SDK hosts: the MCP extension
+      // connects the employee's servers; the observer keeps the tool stats
+      // cache fresh and the active set consistent; codemode stays loaded but
+      // inactive unless activated (always, unless the kill switch is on).
+      extensionFactories: buildExtensionFactories({
+        pi,
+        mcpExtension,
+        mcpServers,
+        codemodeDisabled,
+      }),
     });
     await resourceLoader.reload();
 
@@ -724,6 +791,16 @@ export class AgentSession {
       ...(spec.thinkingLevel !== null
         ? { thinkingLevel: spec.thinkingLevel }
         : {}),
+      // `tools` with modifiers changes the SDK's default selection instead of
+      // acting as an allowlist (an allowlist would keep direct MCP tools from
+      // activating); `+codemode` also applies to an old session's restored
+      // tool loadout. Under the kill switch `codemode` is excluded outright so
+      // a transcript that once recorded it cannot bring it back.
+      ...(codemodeDisabled
+        ? { excludeTools: ["codemode"] }
+        : spec.codemodeAvailable
+          ? { tools: ["+codemode"] }
+          : {}),
       customTools,
       resourceLoader,
       sessionManager,
@@ -739,6 +816,29 @@ export class AgentSession {
 
     this._piSession = session;
   }
+}
+
+/**
+ * Extension factories of one session build, in load order: the MCP extension
+ * first (its `before_agent_start` waits for direct servers and activates
+ * `codemode` for demoted/indirect tools), the observer next (measures tools,
+ * cleans the active set, activates `codemode` when needed) and the codemode
+ * extension last (it computes the `codemode` prompt section from the active
+ * tools and the registered namespaces).
+ */
+function buildExtensionFactories(input: {
+  pi: PiSdk;
+  mcpExtension: ExtensionFactory;
+  mcpServers: McpServer[];
+  codemodeDisabled: boolean;
+}): ExtensionFactory[] {
+  const { pi, mcpExtension, mcpServers, codemodeDisabled } = input;
+  if (codemodeDisabled) return [mcpExtension];
+  return [
+    mcpExtension,
+    createCodemodeObserverExtension({ servers: mcpServers }),
+    pi.createCodemodeExtension({ models: false }),
+  ];
 }
 
 /**
