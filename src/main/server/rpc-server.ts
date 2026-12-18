@@ -17,6 +17,7 @@ import type { CallContext, Handler } from "../rpc/types";
 import {
   IMBOSS_API_VERSION,
   IMBOSS_SERVICE_NAME,
+  imbossChannelOptions,
   imbossServiceDefinition,
 } from "../rpc/grpc-service";
 import { UnsupportedOnHostError } from "../platform";
@@ -483,7 +484,7 @@ export async function startRpcServer(
     }
   };
 
-  const server = new grpc.Server();
+  const server = new grpc.Server(imbossChannelOptions);
   server.addService(imbossServiceDefinition, {
     ...service,
     Upload: upload,

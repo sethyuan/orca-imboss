@@ -1,7 +1,13 @@
-import { TTS_MAX_API_KEY_LENGTH } from "@shared/constants/tts";
+import { API_TTS_MAX_TEXT_CHARS } from "@shared/constants/api-server";
+import {
+  TTS_MAX_API_KEY_LENGTH,
+  TTS_MAX_VOICE_LENGTH,
+} from "@shared/constants/tts";
+import type { TtsAudioFormat } from "@shared/types";
 import { parseTtsConfigPatch } from "../tts/config";
 import * as tts from "../tts/speaker";
-import { assertInteger, assertString } from "./helpers";
+import { synthesizeSpeech, type TtsHttpSynthOptions } from "../tts/synthesize";
+import { assertInteger, assertObject, assertString } from "./helpers";
 import type { Binder } from "../rpc/types";
 
 /**
@@ -36,4 +42,40 @@ export function registerTtsHandlers(bind: Binder): void {
   bind("tts:stop", () => {
     tts.stop();
   });
+
+  bind("tts:synthesize", (_ctx, text: unknown, options: unknown) => {
+    const value = assertString(text, "text").trim();
+    if (value.length === 0) {
+      throw new Error("text must be a non-empty string.");
+    }
+    if (value.length > API_TTS_MAX_TEXT_CHARS) {
+      throw new Error(
+        `text must be at most ${API_TTS_MAX_TEXT_CHARS} characters.`,
+      );
+    }
+    return synthesizeSpeech({ text: value, ...parseSynthOptions(options) });
+  });
+}
+
+function parseSynthOptions(value: unknown): Omit<TtsHttpSynthOptions, "text"> {
+  if (value === undefined || value === null) return {};
+  const record = assertObject(value, "options");
+  const options: Omit<TtsHttpSynthOptions, "text"> = {};
+  if (record["format"] !== undefined) {
+    if (record["format"] !== "mp3" && record["format"] !== "wav") {
+      throw new Error('format must be "mp3" or "wav".');
+    }
+    options.format = record["format"] as TtsAudioFormat;
+  }
+  if (record["voice"] !== undefined) {
+    const voice = assertString(record["voice"], "voice").trim();
+    if (voice.length === 0) {
+      throw new Error("voice must not be empty.");
+    }
+    if (voice.length > TTS_MAX_VOICE_LENGTH) {
+      throw new Error("Voice name is too long.");
+    }
+    options.voice = voice;
+  }
+  return options;
 }

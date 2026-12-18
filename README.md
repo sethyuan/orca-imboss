@@ -90,6 +90,7 @@ imboss is a desktop app where you chat with an AI **Assistant** who acts as your
 
 - Turn on an optional HTTP API in Settings › Integrations › HTTP API (off by default, listening on `127.0.0.1:47811` only) and manage conversations from your own scripts with a bearer token: list, create, tag, read, send to and delete them.
 - Subscribe to new messages over Server-Sent Events (`/api/v1/events`, `/api/v1/chats/{id}/events`); sending a message runs the Assistant's turn just like typing it.
+- Synthesize speech (TTS) with the app's read-aloud voice (`/api/v1/tts/speech`, `/api/v1/tts/status`, `/api/v1/tts/refresh`) so mini apps and scripts can read text aloud.
 - Mini apps pick the API address and the token up from their URL fragment automatically — the built-in Mini App skill documents every endpoint.
 - A self-contained skill for **third-party AI** agents/assistants that want to drive imboss over this API lives in [`skills/imboss-http-api/`](skills/imboss-http-api/SKILL.md).
 

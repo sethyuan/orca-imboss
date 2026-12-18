@@ -1,6 +1,6 @@
 ---
 name: imboss-http-api
-description: Drive the imboss desktop app over its local HTTP API — list, create, tag, read, message and delete conversations, subscribe to new messages over Server-Sent Events, and hand work to imboss's AI assistant by sending a message. Use when the user asks you to read, search, create or write to their imboss conversations, or to record a result, digest or reminder inside imboss.
+description: Drive the imboss desktop app over its local HTTP API — list, create, tag, read, message and delete conversations, subscribe to new messages over Server-Sent Events, synthesize speech (TTS) with the app's read-aloud voice, and hand work to imboss's AI assistant by sending a message. Use when the user asks you to read, search, create or write to their imboss conversations, to read text aloud with their imboss voice, or to record a result, digest or reminder inside imboss.
 ---
 
 # imboss HTTP API
@@ -70,16 +70,17 @@ curl -sS -H "Authorization: Bearer $IMBOSS_TOKEN" \
 - Errors are JSON in the shape
   `{ "error": { "type": "...", "message": "..." } }`:
 
-| Status | `type`                   | When                                                              |
-| ------ | ------------------------ | ----------------------------------------------------------------- |
-| 400    | `invalid_request`        | Malformed path, query or JSON body, or a value the server rejects |
-| 401    | `unauthorized`           | Missing or wrong bearer token                                     |
-| 404    | `not_found`              | Unknown route, or an unknown chat id                              |
-| 405    | `method_not_allowed`     | HTTP method not served on that path                               |
-| 409    | `conflict`               | Valid request that cannot apply (e.g. tags on a task-group chat)  |
-| 413    | `payload_too_large`      | Request body over 1 MiB                                           |
-| 415    | `unsupported_media_type` | Body is not `application/json` (or is compressed)                 |
-| 429    | `too_many_requests`      | More than 8 requests, or more than 8 event streams, at once       |
+| Status | `type`                   | When                                                                                 |
+| ------ | ------------------------ | ------------------------------------------------------------------------------------ |
+| 400    | `invalid_request`        | Malformed path, query or JSON body, or a value the server rejects                    |
+| 401    | `unauthorized`           | Missing or wrong bearer token                                                        |
+| 404    | `not_found`              | Unknown route, or an unknown chat id                                                 |
+| 405    | `method_not_allowed`     | HTTP method not served on that path                                                  |
+| 409    | `conflict`               | Valid request that cannot apply (e.g. tags on a task-group chat, TTS not configured) |
+| 413    | `payload_too_large`      | Request body over 1 MiB, or synthesised speech over 8 MiB                            |
+| 415    | `unsupported_media_type` | Body is not `application/json` (or is compressed)                                    |
+| 429    | `too_many_requests`      | More than 8 requests (or 2 speech syntheses, or 8 event streams) at once             |
+| 502    | `tts_upstream_error`     | The speech service failed (key rejected, 5xx, timeout, unusable audio)               |
 
 ## 3. Endpoints
 
@@ -194,6 +195,101 @@ starts the assistant's turn. Answers `201` + the stored user message.
 Read §4 before calling this: it spends the user's model quota and starts real
 work.
 
+### Speech (TTS)
+
+The app's read-aloud voice (Settings › Voice) is exposed as text-to-speech.
+These endpoints only **read** the stored configuration: they cannot change the
+speech settings or the key, and they never make the app speak on the user's own
+speakers.
+
+#### `GET /tts/status`
+
+```json
+{
+  "ready": true,
+  "reason": "ok",
+  "model": "Ming-3.0-tts-0.5B-8bit",
+  "voice": "serena",
+  "format": "mp3",
+  "rate": 1.0,
+  "hasKey": true,
+  "models": [{ "id": "mock-tts", "type": "audio_tts" }],
+  "voices": ["serena", "vivian"],
+  "limits": { "maxTextChars": 4000, "maxAudioBytes": 8388608 },
+  "lastError": null
+}
+```
+
+- `reason`: `ok`, `incomplete` (service URL / model / voice not set up) or
+  `auth-failed` (last request rejected); `ready` is `reason === "ok"`.
+- `models` / `voices` are the cached catalog and may be `null` until a probe
+  ran — call `POST /tts/refresh` to probe now.
+- `rate` is the playback speed only (synthesis ignores it): set
+  `audio.playbackRate = rate` and `audio.preservesPitch = true`.
+- The service URL and the key (even masked) are never returned.
+
+#### `POST /tts/refresh`
+
+Probes the speech service for its models and voices (no configuration change,
+no interruption of a reading). Always `200`:
+
+```json
+{
+  "ok": true,
+  "error": null,
+  "models": [],
+  "voices": [],
+  "ready": true,
+  "reason": "ok"
+}
+```
+
+`ok: false` with an `error` string when the probe failed (service down, URL not
+configured).
+
+#### `POST /tts/speech`
+
+Body `{ "text": string, "format"?: "mp3" | "wav", "voice"?: string }`:
+
+- `text` — required, non-empty, **at most 4000 characters** (longer is `400`,
+  never truncated); sent as plain text as is (not Markdown).
+- `format` — optional, defaults to the user's configured format.
+- `voice` — optional, defaults to the configured voice; when the model's voice
+  list is known it must be one of those names (`400` otherwise).
+
+The answer is the audio itself: `200` with `Content-Type: audio/mpeg` or
+`audio/wav` (whichever was actually produced — an `mp3` request falls back to
+`wav` if the service rejects it, without changing the user's settings) and
+`Content-Length`. Longer text is split into sentences (~120 characters) and
+returned as one merged audio payload.
+
+Errors: `400 invalid_request` (bad/empty/too-long/unspeakable text, bad
+`format`/`voice`), `409 conflict` (read-aloud is not configured in the app),
+`413 payload_too_large` (audio over 8 MiB — send shorter text or `format:
+"mp3"`), `429 too_many_requests` (more than 2 syntheses at once),
+`502 tts_upstream_error` (the speech service failed; `message` is its sanitised
+detail).
+
+This route accepts `?token=<token>` as well as the `Authorization` header (for
+callers that cannot set headers); prefer the header when possible.
+
+```js
+const res = await fetch(`${api}/api/v1/tts/speech`, {
+  method: "POST",
+  headers: { ...auth, "content-type": "application/json" },
+  body: JSON.stringify({ text: "Hello from imboss." }),
+});
+if (!res.ok) throw new Error(`speech -> ${res.status}`);
+const audio = new Audio(URL.createObjectURL(await res.blob()));
+audio.playbackRate = status.rate;
+audio.preservesPitch = true;
+audio.play();
+```
+
+To speak an existing conversation message, read it with
+`GET /chats/{id}/messages`, then post its text here (the API does not strip
+Markdown for you).
+
 ### `GET /events` and `GET /chats/{id}/events`
 
 Server-Sent Events; see §5.
@@ -282,6 +378,11 @@ Things to know:
 
 - 1 MiB request body; 8 requests in flight at once (`429` beyond that — back off
   and retry); 8 SSE streams.
+- Speech (TTS): text ≤ 4000 characters, audio ≤ 8 MiB per response, 2
+  syntheses at once (`429` beyond that), and `tts_upstream_error` (`502`) when
+  the speech service itself fails. The API cannot change the speech settings,
+  the voice or the API key, and cannot make the app read a message aloud on the
+  user's speakers.
 - Text only: no attachment upload or download, no annotations/comments.
 - Conversations only: the API cannot create or edit task-group chats (a
   task-group chat can be read by id, and refuses tags with `409`), cannot

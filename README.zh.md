@@ -90,6 +90,7 @@ imboss 是一款桌面应用：你与一位担任「幕僚长」的 AI **助理*
 
 - 在 设置 › 集成 › HTTP API 里开启一个可选的 HTTP API（默认关闭，仅监听 `127.0.0.1:47811`），用 Bearer 令牌从自己的脚本管理对话：列出、新建、打标签、读取、发送与删除。
 - 通过 Server-Sent Events（`/api/v1/events`、`/api/v1/chats/{id}/events`）订阅新消息；发送消息与在输入框里发送一样，会启动助理的回合。
+- 用应用「语音朗读」的声音做语音合成（TTS）（`/api/v1/tts/speech`、`/api/v1/tts/status`、`/api/v1/tts/refresh`），微应用与脚本都能朗读文本。
 - 微应用会自动从 URL fragment 拿到 API 地址与令牌，内置的微应用技能文档列出了全部端点。
 - 想通过这套 API 与 imboss 交互的**第三方 AI** 智能体/助手，可参考 [`skills/imboss-http-api/`](skills/imboss-http-api/SKILL.md) 里的独立技能文档。
 

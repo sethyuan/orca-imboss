@@ -3,7 +3,11 @@ import { randomUUID } from "crypto";
 import { createReadStream, createWriteStream, statSync } from "fs";
 import { mkdir } from "fs/promises";
 import { basename, dirname } from "path";
-import { IMBOSS_SERVICE_NAME, imbossServiceDefinition } from "./grpc-service";
+import {
+  IMBOSS_SERVICE_NAME,
+  imbossChannelOptions,
+  imbossServiceDefinition,
+} from "./grpc-service";
 import { DEFAULT_TIMEOUT_MS, timeoutForChannel } from "./timeouts";
 
 /**
@@ -139,11 +143,16 @@ export class RemoteClient {
     ) as unknown as new (
       target: string,
       credentials: grpc.ChannelCredentials,
+      options?: grpc.ChannelOptions,
     ) => ImbossStub;
     // v1 serves plaintext gRPC; TLS is an accepted follow-up. The token is the
     // only protection, which is why the backend defaults are documented in the
     // packaged README.
-    this.stub = new Stub(endpoint.target, grpc.credentials.createInsecure());
+    this.stub = new Stub(
+      endpoint.target,
+      grpc.credentials.createInsecure(),
+      imbossChannelOptions,
+    );
   }
 
   /** Handshake: verify the token, learn the backend's version and channel table. */
@@ -338,7 +347,9 @@ export class RemoteClient {
           const text = value.resultJson
             ? Buffer.from(value.resultJson).toString("utf8")
             : "";
-          resolve(text.length === 0 ? undefined : (JSON.parse(text) as unknown));
+          resolve(
+            text.length === 0 ? undefined : (JSON.parse(text) as unknown),
+          );
         },
       );
       call.on("error", (error: grpc.ServiceError) => {

@@ -16,6 +16,7 @@ import { isKnownMethod, matchRoute } from "./router";
 import { createRoutes } from "./routes";
 import {
   HttpError,
+  isBinaryResponse,
   isStreamResponse,
   type ApiRequest,
   type ChannelInvoker,
@@ -174,7 +175,19 @@ export async function startApiServer(
       }
 
       status = response.status;
-      sendJson(res, status, response.body, cors);
+      if (isBinaryResponse(response)) {
+        res.writeHead(status, {
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          ...cors,
+          "content-type": response.contentType,
+          "content-length": String(response.body.length),
+          ...(response.headers ?? {}),
+        });
+        res.end(response.body);
+      } else {
+        sendJson(res, status, response.body, cors);
+      }
       logRequest(method, pathname, status, startedAt);
     } catch (error) {
       const failure = toHttpError(error);

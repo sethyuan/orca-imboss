@@ -116,6 +116,8 @@ import {
   readSessionActivity,
 } from "../../src/main/agent/session-queue";
 import { createLocalInvoker } from "../../src/main/api-server";
+import { addEventSink } from "../../src/main/rpc/broadcast";
+import { concatWav } from "../../src/main/tts/audio-merge";
 import {
   loadApiServerConfig,
   resolveApiListen,
@@ -4603,6 +4605,156 @@ async function openSse(
   };
 }
 
+interface HarnessSpeechRequest {
+  method: string;
+  path: string;
+  authorization: string | null;
+  body: Record<string, unknown> | null;
+}
+
+interface HarnessSpeechServer {
+  baseUrl: string;
+  requests: HarnessSpeechRequest[];
+  speechRequests(): HarnessSpeechRequest[];
+  failStatus: number;
+  failBody: string;
+  rejectMp3: boolean;
+  delayMs: number;
+  wavAudio: Buffer;
+  close(): Promise<void>;
+}
+
+function silentWavBytes(seconds = 0.05, sampleRate = 8000): Buffer {
+  const samples = Math.floor(seconds * sampleRate);
+  const dataSize = samples * 2;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write("RIFF", 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write("WAVE", 8);
+  buffer.write("fmt ", 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write("data", 36);
+  buffer.writeUInt32LE(dataSize, 40);
+  return buffer;
+}
+
+/** Minimal OpenAI-compatible speech upstream for the TTS HTTP checks. */
+function startHarnessSpeechServer(): Promise<HarnessSpeechServer> {
+  const requests: HarnessSpeechRequest[] = [];
+  const state: HarnessSpeechServer = {
+    baseUrl: "",
+    requests,
+    speechRequests: () => requests.filter((r) => r.path === "/v1/audio/speech"),
+    failStatus: 0,
+    failBody: "",
+    rejectMp3: false,
+    delayMs: 0,
+    wavAudio: silentWavBytes(0.05),
+    close: async () => {},
+  };
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const raw = Buffer.concat(chunks).toString("utf8");
+      let body: Record<string, unknown> | null = null;
+      if (raw.length > 0) {
+        try {
+          body = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          body = null;
+        }
+      }
+      const auth = request.headers["authorization"];
+      requests.push({
+        method: request.method ?? "GET",
+        path: url.pathname,
+        authorization: typeof auth === "string" ? auth : null,
+        body,
+      });
+      const json = (status: number, payload: unknown): void => {
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(payload));
+      };
+      if (request.method === "GET" && url.pathname === "/v1/models") {
+        json(200, {
+          object: "list",
+          data: [
+            { id: "mock-asr", model_type: "audio_stt" },
+            { id: "mock-tts", model_type: "audio_tts" },
+          ],
+        });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/v1/audio/voices") {
+        json(200, { model: "mock-tts", voices: ["serena", "vivian"] });
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/v1/audio/speech") {
+        const answer = (): void => {
+          if (state.failStatus !== 0) {
+            json(state.failStatus, {
+              error: {
+                message: state.failBody.length > 0 ? state.failBody : "failure",
+              },
+            });
+            return;
+          }
+          const format = body?.["response_format"];
+          if (state.rejectMp3 && format === "mp3") {
+            json(400, {
+              error: {
+                message: "response_format 'mp3' is not supported; use wav",
+              },
+            });
+            return;
+          }
+          if (format === "wav") {
+            response.writeHead(200, {
+              "content-type": "audio/wav",
+              "content-length": String(state.wavAudio.length),
+            });
+            response.end(state.wavAudio);
+            return;
+          }
+          const audio = Buffer.from(`MP3:${String(body?.["input"] ?? "")}`);
+          response.writeHead(200, {
+            "content-type": "audio/mpeg",
+            "content-length": String(audio.length),
+          });
+          response.end(audio);
+        };
+        if (state.delayMs > 0) setTimeout(answer, state.delayMs);
+        else answer();
+        return;
+      }
+      json(404, { error: { message: "not found" } });
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port =
+        typeof address === "object" && address !== null ? address.port : 0;
+      state.baseUrl = `http://127.0.0.1:${port}/v1`;
+      state.close = async () => {
+        await new Promise<void>((done) => {
+          server.closeAllConnections?.();
+          server.close(() => done());
+        });
+      };
+      resolve(state);
+    });
+  });
+}
+
 async function runApiSuite(
   handlers: Map<string, Handler>,
   _dataRoot: string,
@@ -5008,6 +5160,326 @@ async function runApiSuite(
       "deleting an unknown conversation is 404",
       tooBigAgain.status === 404,
     );
+
+    // ── TTS over HTTP ─────────────────────────────────────────────────
+    const speech = await startHarnessSpeechServer();
+    const speechPost = async (
+      payload: unknown,
+      options: { token?: string | null; query?: string } = {},
+    ): Promise<{
+      status: number;
+      contentType: string;
+      bytes: Buffer;
+      body: any;
+    }> => {
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+      };
+      const auth = options.token === undefined ? token : options.token;
+      if (auth !== null) headers["authorization"] = `Bearer ${auth}`;
+      const res = await fetch(`${base}/tts/speech${options.query ?? ""}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const bytes = Buffer.from(await res.arrayBuffer());
+      const contentType = res.headers.get("content-type") ?? "";
+      const body = contentType.startsWith("application/json")
+        ? JSON.parse(bytes.toString("utf8"))
+        : null;
+      return { status: res.status, contentType, bytes, body };
+    };
+    try {
+      const statusBefore = await call("GET", "/tts/status");
+      const beforeJson = JSON.stringify(statusBefore.body ?? {});
+      check(
+        "GET /tts/status reports incomplete before setup and leaks no secrets",
+        statusBefore.status === 200 &&
+          statusBefore.body?.ready === false &&
+          statusBefore.body?.reason === "incomplete" &&
+          !beforeJson.includes("baseUrl") &&
+          !beforeJson.includes("keyHint") &&
+          !beforeJson.includes("apiKey"),
+        beforeJson,
+      );
+      const speechBefore = await speechPost({ text: "你好。" });
+      check(
+        "POST /tts/speech before setup is 409 conflict",
+        speechBefore.status === 409 &&
+          speechBefore.body?.error?.type === "conflict",
+        `${speechBefore.status} ${JSON.stringify(speechBefore.body)}`,
+      );
+      const refreshBefore = await call("POST", "/tts/refresh");
+      check(
+        "POST /tts/refresh before setup is 200 with ok:false",
+        refreshBefore.status === 200 &&
+          refreshBefore.body?.ok === false &&
+          typeof refreshBefore.body?.error === "string",
+        JSON.stringify(refreshBefore.body),
+      );
+
+      await direct("tts:updateConfig", {
+        baseUrl: speech.baseUrl,
+        model: "mock-tts",
+        voice: "serena",
+        format: "mp3",
+      });
+      const refreshed = await call("POST", "/tts/refresh");
+      check(
+        "POST /tts/refresh probes the speech service and returns its catalog",
+        refreshed.status === 200 &&
+          refreshed.body?.ok === true &&
+          Array.isArray(refreshed.body?.models) &&
+          refreshed.body.models.some(
+            (model: { id?: unknown }) => model.id === "mock-tts",
+          ) &&
+          JSON.stringify(refreshed.body?.voices) ===
+            JSON.stringify(["serena", "vivian"]) &&
+          refreshed.body?.ready === true &&
+          refreshed.body?.reason === "ok",
+        JSON.stringify(refreshed.body),
+      );
+      const statusAfter = await call("GET", "/tts/status");
+      const afterJson = JSON.stringify(statusAfter.body ?? {});
+      check(
+        "GET /tts/status reports readiness, parameters and limits",
+        statusAfter.status === 200 &&
+          statusAfter.body?.ready === true &&
+          statusAfter.body?.reason === "ok" &&
+          statusAfter.body?.model === "mock-tts" &&
+          statusAfter.body?.voice === "serena" &&
+          statusAfter.body?.format === "mp3" &&
+          statusAfter.body?.rate === 1 &&
+          statusAfter.body?.hasKey === false &&
+          JSON.stringify(statusAfter.body?.voices) ===
+            JSON.stringify(["serena", "vivian"]) &&
+          statusAfter.body?.limits?.maxTextChars === 4000 &&
+          statusAfter.body?.limits?.maxAudioBytes === 8 * 1024 * 1024 &&
+          !afterJson.includes("baseUrl"),
+        afterJson,
+      );
+
+      const beforeSingle = speech.speechRequests().length;
+      const single = await speechPost({ text: "你好世界。" });
+      const singleRequests = speech.speechRequests().slice(beforeSingle);
+      const singleBody = singleRequests[0]?.body ?? {};
+      check(
+        "POST /tts/speech returns the synthesised audio",
+        single.status === 200 &&
+          single.contentType === "audio/mpeg" &&
+          single.bytes.toString("utf8") === "MP3:你好世界。",
+        `${single.status} ${single.contentType} ${single.bytes.toString("utf8").slice(0, 40)}`,
+      );
+      check(
+        "the synthesis request matches the app's speech client (no speed, no key)",
+        singleRequests.length === 1 &&
+          singleBody["model"] === "mock-tts" &&
+          singleBody["input"] === "你好世界。" &&
+          singleBody["response_format"] === "mp3" &&
+          singleBody["voice"] === "serena" &&
+          !("speed" in singleBody) &&
+          singleRequests[0]?.authorization === null,
+        JSON.stringify(singleRequests),
+      );
+
+      const beforeMulti = speech.speechRequests().length;
+      const multi = await speechPost({ text: "第一句。第二句！第三句？" });
+      const multiRequests = speech.speechRequests().slice(beforeMulti);
+      const expectedConcat = Buffer.concat(
+        multiRequests.map((r) =>
+          Buffer.from(`MP3:${String(r.body?.["input"] ?? "")}`),
+        ),
+      );
+      check(
+        "a multi-sentence text is synthesised sentence by sentence and joined into one mp3",
+        multi.status === 200 &&
+          multiRequests.length === 3 &&
+          multiRequests
+            .map((r) => String(r.body?.["input"] ?? ""))
+            .join("|") === "第一句。|第二句！|第三句？" &&
+          multi.bytes.equals(expectedConcat),
+        `${multiRequests.length} ${multi.bytes.toString("utf8")}`,
+      );
+
+      const beforeWav = speech.speechRequests().length;
+      const wavResponse = await speechPost({ text: "甲。乙。", format: "wav" });
+      const wavRequests = speech.speechRequests().slice(beforeWav);
+      const wavDataSize = speech.wavAudio.length - 44;
+      const expectedWavLength = 44 + 2 * wavDataSize;
+      const riffCount =
+        wavResponse.bytes.toString("ascii").split("RIFF").length - 1;
+      check(
+        "wav segments are merged into a single RIFF payload",
+        wavResponse.status === 200 &&
+          wavResponse.contentType === "audio/wav" &&
+          wavRequests.length === 2 &&
+          wavResponse.bytes.toString("ascii", 0, 4) === "RIFF" &&
+          wavResponse.bytes.length === expectedWavLength &&
+          wavResponse.bytes.readUInt32LE(4) === expectedWavLength - 8 &&
+          wavResponse.bytes.readUInt32LE(40) === 2 * wavDataSize &&
+          riffCount === 1,
+        `${wavResponse.status} ${wavResponse.contentType} len=${wavResponse.bytes.length} riff=${riffCount}`,
+      );
+
+      speech.rejectMp3 = true;
+      try {
+        const beforeFallback = speech.speechRequests().length;
+        const fallback = await speechPost({ text: "你好。" });
+        const fallbackRequests = speech.speechRequests().slice(beforeFallback);
+        const stateAfterFallback = await direct("tts:getState");
+        check(
+          "a rejected mp3 format falls back to wav for this request only",
+          fallback.status === 200 &&
+            fallback.contentType === "audio/wav" &&
+            fallbackRequests.length === 2 &&
+            fallbackRequests[0]?.body?.["response_format"] === "mp3" &&
+            fallbackRequests[1]?.body?.["response_format"] === "wav" &&
+            stateAfterFallback?.config?.format === "mp3",
+          `${fallback.status} ${fallback.contentType} ${fallbackRequests
+            .map((r) => String(r.body?.["response_format"]))
+            .join(",")} fmt=${stateAfterFallback?.config?.format}`,
+        );
+      } finally {
+        speech.rejectMp3 = false;
+      }
+
+      const ttsEvents: string[] = [];
+      const disposeSink = addEventSink((channel) => {
+        if (channel.startsWith("tts:")) ttsEvents.push(channel);
+      });
+      let stateAfterFailure: any;
+      let failureBody: any;
+      let failureStatus = 0;
+      try {
+        const okWhileWatching = await speechPost({ text: "你好。" });
+        check(
+          "a successful HTTP synthesis announces no tts events",
+          okWhileWatching.status === 200 && ttsEvents.length === 0,
+          ttsEvents.join(","),
+        );
+        speech.failStatus = 500;
+        speech.failBody = "boom upstream";
+        const failed = await speechPost({ text: "你好。" });
+        failureStatus = failed.status;
+        failureBody = failed.body;
+        stateAfterFailure = await direct("tts:getState");
+      } finally {
+        speech.failStatus = 0;
+        speech.failBody = "";
+        disposeSink();
+      }
+      check(
+        "an upstream failure is 502 tts_upstream_error without touching the speaker state",
+        failureStatus === 502 &&
+          failureBody?.error?.type === "tts_upstream_error" &&
+          typeof failureBody?.error?.message === "string" &&
+          failureBody.error.message.includes("boom upstream") &&
+          stateAfterFailure?.lastError === null &&
+          stateAfterFailure?.reason === "ok",
+        `${failureStatus} ${JSON.stringify(failureBody)} lastError=${stateAfterFailure?.lastError}`,
+      );
+
+      const beforeVivian = speech.speechRequests().length;
+      const vivian = await speechPost({ text: "你好。", voice: "vivian" });
+      const vivianRequest = speech.speechRequests()[beforeVivian]?.body;
+      check(
+        "voice can be overridden to a known voice of the configured model",
+        vivian.status === 200 && vivianRequest?.["voice"] === "vivian",
+        `${vivian.status} ${JSON.stringify(vivianRequest)}`,
+      );
+
+      const empty = await speechPost({ text: "   " });
+      const tooLong = await speechPost({ text: "啊".repeat(4001) });
+      const badFormat = await speechPost({ text: "你好。", format: "ogg" });
+      const badVoice = await speechPost({ text: "你好。", voice: "nope" });
+      const unspeakable = await speechPost({ text: "！！！" });
+      check(
+        "invalid speech requests are 400 invalid_request",
+        [empty, badFormat, badVoice, unspeakable].every(
+          (r) => r.status === 400 && r.body?.error?.type === "invalid_request",
+        ) &&
+          tooLong.status === 400 &&
+          String(tooLong.body?.error?.message).includes("4000"),
+        JSON.stringify({
+          empty: empty.status,
+          tooLong: tooLong.status,
+          badFormat: badFormat.status,
+          badVoice: badVoice.status,
+          unspeakable: unspeakable.status,
+        }),
+      );
+
+      const queryToken = await speechPost(
+        { text: "你好。" },
+        { token: null, query: `?token=${encodeURIComponent(token)}` },
+      );
+      const wrongQueryToken = await speechPost(
+        { text: "你好。" },
+        { token: null, query: "?token=wrong-token-0123456789" },
+      );
+      const headerless = await speechPost({ text: "你好。" }, { token: null });
+      check(
+        "POST /tts/speech accepts ?token= but still refuses a missing or wrong one",
+        queryToken.status === 200 &&
+          queryToken.contentType === "audio/mpeg" &&
+          wrongQueryToken.status === 401 &&
+          headerless.status === 401,
+        `${queryToken.status} ${wrongQueryToken.status} ${headerless.status}`,
+      );
+
+      speech.delayMs = 250;
+      try {
+        const concurrent = await Promise.all([
+          speechPost({ text: "一。" }),
+          speechPost({ text: "二。" }),
+          speechPost({ text: "三。" }),
+        ]);
+        const statuses = concurrent.map((r) => r.status).sort((a, b) => a - b);
+        const busy = concurrent.find((r) => r.status === 429);
+        check(
+          "at most two speech requests run at once (the third is 429 too_many_requests)",
+          statuses.join(",") === "200,200,429" &&
+            busy?.body?.error?.type === "too_many_requests",
+          statuses.join(","),
+        );
+      } finally {
+        speech.delayMs = 0;
+      }
+
+      speech.wavAudio = silentWavBytes(196.6);
+      try {
+        const tooMuch = await speechPost({
+          text: "一。二。三。",
+          format: "wav",
+        });
+        check(
+          "audio over the 8 MiB response cap is 413 payload_too_large",
+          tooMuch.status === 413 &&
+            tooMuch.body?.error?.type === "payload_too_large",
+          `${tooMuch.status} ${JSON.stringify(tooMuch.body)}`,
+        );
+      } finally {
+        speech.wavAudio = silentWavBytes(0.05);
+      }
+
+      const wavA = silentWavBytes(0.01);
+      const wavB = silentWavBytes(0.03);
+      const merged = concatWav([wavA, wavB]);
+      const badFmt = Buffer.from(wavA);
+      badFmt.writeUInt16LE(2, 22);
+      check(
+        "concatWav merges matching segments and refuses mismatched or malformed input",
+        merged !== null &&
+          merged.length === 44 + (wavA.length - 44) + (wavB.length - 44) &&
+          merged.toString("ascii", 0, 4) === "RIFF" &&
+          merged.readUInt32LE(4) === merged.length - 8 &&
+          concatWav([wavA, badFmt]) === null &&
+          concatWav([wavA, Buffer.from("not-a-wav")]) === null &&
+          concatWav([]) === null,
+      );
+    } finally {
+      await speech.close();
+    }
   } finally {
     await api.close();
     await disposeAll();

@@ -20,6 +20,18 @@ export const IMBOSS_SERVICE_NAME = "imboss.v1.Imboss";
 /** Version of the channel contract; see `InfoReply.apiVersion`. */
 export const IMBOSS_API_VERSION = 2;
 
+/**
+ * Max gRPC message size on both ends. Channel results are JSON envelopes, so
+ * base64-encoded audio (TTS synthesis up to 8 MiB, one `tts:chunk` up to 5 MiB)
+ * exceeds the 4 MiB default. Only this app's own authenticated client connects.
+ */
+export const IMBOSS_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+
+export const imbossChannelOptions: grpc.ServerOptions = {
+  "grpc.max_receive_message_length": IMBOSS_MAX_MESSAGE_BYTES,
+  "grpc.max_send_message_length": IMBOSS_MAX_MESSAGE_BYTES,
+};
+
 const root = protobuf.parse(protoSource).root;
 root.resolveAll();
 

@@ -27,6 +27,8 @@ const TIMEOUTS: Readonly<Record<string, number>> = {
   // Interactive sign-ins: a human scans a QR code / completes a device flow.
   "providers:login": 1_800_000,
   "integrations:login": 1_800_000,
+  // HTTP TTS synthesis: up to 4000 characters, synthesised sentence by sentence.
+  "tts:synthesize": 600_000,
 };
 
 export function timeoutForChannel(channel: string): number {

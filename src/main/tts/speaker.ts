@@ -191,6 +191,21 @@ export function handleAppended(
   }
 }
 
+export interface TtsCatalogSnapshot {
+  models: TtsModelInfo[] | null;
+  voices: string[] | null;
+  voicesModel: string | null;
+}
+
+/** Read-only copy of the cached catalog (the HTTP synthesis path must not touch state). */
+export function getCatalogSnapshot(): TtsCatalogSnapshot {
+  return {
+    models: state.models === null ? null : [...state.models],
+    voices: state.voices === null ? null : [...state.voices],
+    voicesModel: state.voicesModel,
+  };
+}
+
 export function getState(): TtsState {
   const config = getTtsConfig();
   const voices = currentVoices(config);

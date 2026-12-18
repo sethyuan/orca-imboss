@@ -364,8 +364,9 @@ If either half is missing (the API server is disabled, or the page was opened
 outside the app), degrade to a "no AI features" state instead of calling with an
 empty token. Bodies are JSON (Content-Type: application/json) and errors come
 back as { "error": { "type", "message" } } with 400 (bad input), 401 (token),
-404 (unknown conversation), 409 (conflict), 413 (body over 1 MiB) or 429 (too
-many concurrent requests).
+404 (unknown conversation), 409 (conflict), 413 (body over 1 MiB, or speech
+audio over 8 MiB), 429 (too many concurrent requests) or 502 (the speech
+service failed).
 
 ### Endpoints
 
@@ -381,6 +382,9 @@ many concurrent requests).
     POST   /api/v1/chats/{id}/messages               { content } -> send as the boss (201)
     GET    /api/v1/events                            SSE: every conversation
     GET    /api/v1/chats/{id}/events                 SSE: one conversation
+    GET    /api/v1/tts/status                        { ready, reason, model, voice, format, rate, hasKey, models, voices, limits }
+    POST   /api/v1/tts/refresh                       probe the speech service's models/voices
+    POST   /api/v1/tts/speech                        { text, format?, voice? } -> audio bytes (audio/mpeg or audio/wav)
 
 "cursor" (chats) and "after" (messages: the id of the last message you already
 saw) are keyset cursors. Bodies are the app's own stored shapes in camelCase
@@ -410,6 +414,30 @@ row: id, chatId, senderEmployeeId, kind, content, ...); "message.deleted"
 { chatIds }; "chat.unread" { chatId, unread }. There is no replay: after a
 reconnect, or a "resync" event (this client fell behind), refetch with
 GET /api/v1/chats/{id}/messages?after=<last message id you saw>.
+
+### Reading text aloud (TTS)
+
+POST /api/v1/tts/speech with { "text": "...", "format"?: "mp3" | "wav",
+"voice"?: "..." } returns the audio itself (Content-Type audio/mpeg or
+audio/wav, audio bytes in the body). It uses the read-aloud voice configured in
+Settings > Voice: text up to 4000 characters, audio up to 8 MiB, 2 concurrent
+syntheses (429 beyond), 409 when read-aloud is not configured, 502
+(tts_upstream_error) when the speech service fails. Optional voice must be one
+of the configured model's voices; GET /api/v1/tts/status reports the cached
+models/voices, the configured model/voice/format and rate (playback speed only
+— set audio.playbackRate = rate and audio.preservesPitch = true), and
+POST /api/v1/tts/refresh probes the service for its catalog. The API cannot
+change the speech settings or the key, and never speaks on the user's
+speakers: the page plays the returned audio itself:
+
+    const res = await fetch(api + "/api/v1/tts/speech", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "Hello from imboss." }),
+    });
+    if (!res.ok) throw new Error("speech -> " + res.status);
+    const audio = new Audio(URL.createObjectURL(await res.blob()));
+    audio.play();
 
 Calls from the mini app's own origin (http://127.0.0.1:<port>) are allowed
 cross-origin — the preflight is answered for you — and carry no cookies: the

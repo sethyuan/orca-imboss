@@ -39,3 +39,18 @@ export const API_SERVER_SSE_HEARTBEAT_MS = 15_000;
  */
 export const API_SERVER_FRAGMENT_ORIGIN_KEY = "imb-api";
 export const API_SERVER_FRAGMENT_TOKEN_KEY = "imb-token";
+
+/** Longest `text` the HTTP TTS endpoint synthesises (400 above; never truncated silently). */
+export const API_TTS_MAX_TEXT_CHARS = 4000;
+
+/** Largest audio payload one HTTP TTS response may carry (413 above). */
+export const API_TTS_MAX_AUDIO_BYTES = 8 * 1024 * 1024;
+
+/** Concurrent HTTP TTS syntheses; extra requests are told to retry (429). */
+export const API_TTS_MAX_CONCURRENT_SYNTHESIS = 2;
+
+/** Remote deadline for the `tts:synthesize` channel (covers a 4000-character request). */
+export const API_TTS_CHANNEL_TIMEOUT_MS = 600_000;
+
+/** Error `type` for a failed upstream speech service. */
+export const API_TTS_UPSTREAM_ERROR_TYPE = "tts_upstream_error";

@@ -42,7 +42,15 @@ export interface StreamResponse {
   stream: (req: IncomingMessage, res: ServerResponse) => void;
 }
 
-export type ApiResponse = JsonResponse | StreamResponse;
+/** A raw-body answer (synthesised audio); `contentType` is the media type as is. */
+export interface BinaryResponse {
+  status: number;
+  contentType: string;
+  body: Buffer;
+  headers?: Record<string, string>;
+}
+
+export type ApiResponse = JsonResponse | StreamResponse | BinaryResponse;
 
 export type RouteHandler = (
   request: ApiRequest,
@@ -77,4 +85,8 @@ export class HttpError extends Error {
 
 export function isStreamResponse(value: ApiResponse): value is StreamResponse {
   return typeof (value as StreamResponse).stream === "function";
+}
+
+export function isBinaryResponse(value: ApiResponse): value is BinaryResponse {
+  return Buffer.isBuffer((value as BinaryResponse).body);
 }

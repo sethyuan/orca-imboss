@@ -1,9 +1,19 @@
-import { API_SERVER_PREFIX } from "@shared/constants/api-server";
+import {
+  API_SERVER_PREFIX,
+  API_TTS_MAX_AUDIO_BYTES,
+  API_TTS_MAX_TEXT_CHARS,
+  API_TTS_UPSTREAM_ERROR_TYPE,
+} from "@shared/constants/api-server";
+import { TTS_MAX_VOICE_LENGTH } from "@shared/constants/tts";
+import type { TtsAudioFormat, TtsState } from "@shared/types";
+import { splitSentences } from "@shared/tts-text";
+import type { TtsHttpSynthResult } from "../tts/synthesize";
 import type { SseHub } from "./events";
 import {
   HttpError,
   type ApiRequest,
   type ApiResponse,
+  type BinaryResponse,
   type ChannelInvoker,
   type RouteDefinition,
 } from "./types";
@@ -220,6 +230,115 @@ export function createRoutes(ctx: RouteContext): RouteDefinition[] {
 
     {
       method: "GET",
+      pattern: `${API_SERVER_PREFIX}/tts/status`,
+      handle: async () => json(200, await ttsStatus(invoke)),
+    },
+
+    {
+      method: "POST",
+      pattern: `${API_SERVER_PREFIX}/tts/refresh`,
+      handle: async () => {
+        const catalog = (await invoke("tts:refreshCatalog", [])) as {
+          ok?: unknown;
+          error?: unknown;
+        } | null;
+        const status = await ttsStatus(invoke);
+        return json(200, {
+          ok: catalog?.ok === true,
+          error: typeof catalog?.error === "string" ? catalog.error : null,
+          models: status.models,
+          voices: status.voices,
+          ready: status.ready,
+          reason: status.reason,
+        });
+      },
+    },
+
+    {
+      method: "POST",
+      pattern: `${API_SERVER_PREFIX}/tts/speech`,
+      // Also takes ?token= (like the SSE routes): some callers cannot set an
+      // Authorization header; the header stays the preferred form.
+      queryToken: true,
+      handle: async (request) => {
+        const body = objectBody(request);
+        const rawText = body["text"];
+        if (typeof rawText !== "string" || rawText.trim().length === 0) {
+          throw invalid("text must be a non-empty string.");
+        }
+        const text = rawText.trim();
+        if (text.length > API_TTS_MAX_TEXT_CHARS) {
+          throw invalid(
+            `text must be at most ${API_TTS_MAX_TEXT_CHARS} characters (got ${text.length}).`,
+          );
+        }
+        const rawFormat = body["format"];
+        if (
+          rawFormat !== undefined &&
+          rawFormat !== "mp3" &&
+          rawFormat !== "wav"
+        ) {
+          throw invalid('format must be "mp3" or "wav".');
+        }
+        const format = rawFormat as TtsAudioFormat | undefined;
+        const rawVoice = body["voice"];
+        let voice: string | undefined;
+        if (rawVoice !== undefined) {
+          if (typeof rawVoice !== "string") {
+            throw invalid("voice must be a string.");
+          }
+          if (rawVoice.trim().length === 0) {
+            throw invalid("voice must not be empty.");
+          }
+          if (rawVoice.trim().length > TTS_MAX_VOICE_LENGTH) {
+            throw invalid("Voice name is too long.");
+          }
+          voice = rawVoice.trim();
+        }
+        if (splitSentences(text).length === 0) {
+          throw invalid("text has nothing to speak.");
+        }
+        if (voice !== undefined) {
+          const state = (await invoke("tts:getState", [])) as TtsState;
+          const known = Array.isArray(state?.voices) ? state.voices : null;
+          if (known !== null && !known.includes(voice)) {
+            throw invalid(
+              `voice must be one of the configured model's voices: ${known.join(", ")}.`,
+            );
+          }
+        }
+        const options: Record<string, unknown> = {};
+        if (format !== undefined) options["format"] = format;
+        if (voice !== undefined) options["voice"] = voice;
+        const result = (await invoke("tts:synthesize", [
+          text,
+          options,
+        ])) as TtsHttpSynthResult | null;
+        if (result === null || typeof result !== "object") {
+          throw new HttpError(
+            502,
+            API_TTS_UPSTREAM_ERROR_TYPE,
+            "The speech service failed.",
+          );
+        }
+        if (result.ok) {
+          return binary(result.mime, Buffer.from(result.base64, "base64"));
+        }
+        if (result.reason === "not-ready") {
+          throw new HttpError(409, "conflict", result.message);
+        }
+        if (result.reason === "too-large") {
+          throw new HttpError(413, "payload_too_large", result.message);
+        }
+        if (result.reason === "busy") {
+          throw new HttpError(429, "too_many_requests", result.message);
+        }
+        throw new HttpError(502, API_TTS_UPSTREAM_ERROR_TYPE, result.message);
+      },
+    },
+
+    {
+      method: "GET",
       pattern: `${API_SERVER_PREFIX}/events`,
       queryToken: true,
       handle: () => ({
@@ -271,6 +390,40 @@ async function setTags(
 
 function invalid(message: string): HttpError {
   return new HttpError(400, "invalid_request", message);
+}
+
+function binary(contentType: string, body: Buffer): BinaryResponse {
+  return { status: 200, contentType, body };
+}
+
+/** The TTS status as the API exposes it: no base URL, no key hint, no auto-read switch. */
+async function ttsStatus(
+  invoke: ChannelInvoker,
+): Promise<Record<string, unknown>> {
+  const state = (await invoke("tts:getState", [])) as TtsState | null;
+  if (state === null || typeof state !== "object" || !state.config) {
+    throw new HttpError(
+      502,
+      API_TTS_UPSTREAM_ERROR_TYPE,
+      "Read-aloud state is unavailable.",
+    );
+  }
+  return {
+    ready: state.ready === true,
+    reason: state.reason,
+    model: state.config.model,
+    voice: state.config.voice,
+    format: state.config.format,
+    rate: state.config.rate,
+    hasKey: state.hasKey === true,
+    models: state.models,
+    voices: state.voices,
+    limits: {
+      maxTextChars: API_TTS_MAX_TEXT_CHARS,
+      maxAudioBytes: API_TTS_MAX_AUDIO_BYTES,
+    },
+    lastError: state.lastError,
+  };
 }
 
 function objectBody(request: ApiRequest): Record<string, unknown> {
