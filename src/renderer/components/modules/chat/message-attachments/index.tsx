@@ -1,4 +1,3 @@
-import { MAX_VISIBLE_ATTACHMENTS } from "@shared/constants/attachments";
 import { isPreviewableImage } from "@shared/image-attachments";
 import { toImbFileUrl } from "@shared/imb-file";
 import { t } from "@shared/l10n";
@@ -37,10 +36,6 @@ export interface AttachmentChip {
 export interface MessageAttachmentsView {
   /** `false` ⇒ the block renders nothing (message carries no attachment). */
   hasAttachments: boolean;
-  /** True attachment count; may exceed the forwarded subset (`+N` chip). */
-  total: number;
-  /** Attachments folded into the `+N` chip instead of being rendered. */
-  hidden: number;
   /** Images rendered as the preview stack (in message order). */
   stack: ImageStackImage[];
   /**
@@ -74,17 +69,13 @@ export interface UseMessageAttachmentsOptions {
    */
   source?: ImageTargetSource;
   attachments: MessageAttachment[] | null;
-  /**
-   * True attachment count. May exceed `attachments.length` when an agent only
-   * forwarded the first few; drives the `+N` overflow chip.
-   */
-  attachmentsTotal?: number | null;
 }
 
 /**
  * Attachment state for one message row: the visible split (image stack vs file
- * chips vs `+N` overflow), the failed-image fallback set, and the reveal /
- * open-conversation actions with their inline error.
+ * chips), the failed-image fallback set, and the reveal / open-conversation
+ * actions with their inline error. Every stored attachment is rendered — none
+ * is folded away.
  *
  * Shared by every row kind that shows attachments — the generic `MessageBubble`
  * and the structured cards (`AskCard`, `AnswerCard`) — so a card can never
@@ -94,7 +85,6 @@ export interface UseMessageAttachmentsOptions {
 export function useMessageAttachments({
   messageId,
   attachments,
-  attachmentsTotal,
   source = { kind: "message", messageId },
 }: UseMessageAttachmentsOptions): MessageAttachmentsView {
   const [revealError, setRevealError] = useState<string | null>(null);
@@ -120,25 +110,14 @@ export function useMessageAttachments({
 
   const all = attachments ?? [];
   const hasAttachments = all.length > 0;
-  const visible = all.slice(0, MAX_VISIBLE_ATTACHMENTS);
-  // A junk `attachmentsTotal` (non-integer, negative) falls back to the real
-  // list length rather than producing a nonsense `+N`.
-  const declared =
-    typeof attachmentsTotal === "number" &&
-    Number.isSafeInteger(attachmentsTotal) &&
-    attachmentsTotal > 0
-      ? attachmentsTotal
-      : 0;
-  const total = Math.max(declared, all.length);
-  const hidden = Math.max(total - visible.length, 0);
 
-  // Visible attachments renderable as images: a previewable format with an
+  // Attachments renderable as images: a previewable format with an
   // on-disk path (the `imb-file:` URL is derived from it directly; main never
   // reads the bytes). Gated by the feature's master switch — disabled, every
   // attachment stays a plain file chip.
   const imageSlots: { index: number; name: string; path: string }[] =
     IMAGE_PREVIEW_ENABLED
-      ? visible.flatMap((attachment, index) => {
+      ? all.flatMap((attachment, index) => {
           const path = attachment.path;
           return typeof path === "string" &&
             path.length > 0 &&
@@ -163,7 +142,7 @@ export function useMessageAttachments({
   const stack = drawable.filter((image) => !isAnnotatedCopyName(image.name));
   const imageIndices = new Set(imageSlots.map((slot) => slot.index));
 
-  const chips: AttachmentChip[] = visible
+  const chips: AttachmentChip[] = all
     .map((attachment, index) => ({ attachment, index }))
     .filter(({ index }) => !imageIndices.has(index) || failedImages.has(index));
 
@@ -207,8 +186,6 @@ export function useMessageAttachments({
 
   return {
     hasAttachments,
-    total,
-    hidden,
     stack,
     copies,
     chips,
@@ -230,12 +207,7 @@ export function isMediaOnly(
   view: MessageAttachmentsView,
   contentLength: number,
 ): boolean {
-  return (
-    view.showStack &&
-    contentLength === 0 &&
-    view.chips.length === 0 &&
-    view.hidden === 0
-  );
+  return view.showStack && contentLength === 0 && view.chips.length === 0;
 }
 
 export interface MessageAttachmentsProps {
@@ -246,8 +218,8 @@ export interface MessageAttachmentsProps {
 
 /**
  * The attachment block of one message: the image preview stack, the file /
- * folder / conversation chips, the `+N` overflow chip and the inline reveal
- * error. Renders nothing when the message carries no attachment.
+ * folder / conversation chips and the inline reveal error. Renders nothing
+ * when the message carries no attachment.
  *
  * Presentational on purpose — call `useMessageAttachments` for the `view`.
  */
@@ -256,7 +228,7 @@ export function MessageAttachments({
   self,
 }: MessageAttachmentsProps): React.JSX.Element | null {
   if (!view.hasAttachments) return null;
-  const { stack, copies, chips, hidden, total, revealError } = view;
+  const { stack, copies, chips, revealError } = view;
   return (
     <>
       <div className="imb-bubble-attachments">
@@ -273,7 +245,7 @@ export function MessageAttachments({
           copies={copies}
           onReveal={(index) => view.reveal(index)}
         />
-        {(chips.length > 0 || hidden > 0) && (
+        {chips.length > 0 && (
           <div className="imb-bubble-chips">
             {chips.map(({ attachment, index }) => {
               const chatId =
@@ -331,16 +303,6 @@ export function MessageAttachments({
                 </button>
               );
             })}
-            {hidden > 0 && (
-              <span
-                className="imb-bubble-chip imb-bubble-chip-more"
-                title={t("${count} attachments in total", {
-                  count: String(total),
-                })}
-              >
-                {`+${hidden}`}
-              </span>
-            )}
           </div>
         )}
       </div>

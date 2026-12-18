@@ -38,7 +38,6 @@ export function AnswerCard({
   const attachmentView = useMessageAttachments({
     messageId: message.id,
     attachments: message.attachments,
-    attachmentsTotal: message.attachmentsTotal,
   });
 
   if (!payload) {
@@ -48,7 +47,6 @@ export function AnswerCard({
         messageId={message.id}
         content={message.content}
         attachments={message.attachments}
-        attachmentsTotal={message.attachmentsTotal}
         avatar={
           <EmployeeAvatar
             employeeId={message.senderEmployeeId}

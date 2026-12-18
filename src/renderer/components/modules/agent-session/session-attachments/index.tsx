@@ -1,4 +1,3 @@
-import { MAX_VISIBLE_ATTACHMENTS } from "@shared/constants/attachments";
 import { isPreviewableImage } from "@shared/image-attachments";
 import { toImbFileUrl } from "@shared/imb-file";
 import { t } from "@shared/l10n";
@@ -59,7 +58,6 @@ export function isMediaOnlyAttachments(
   if (!IMAGE_PREVIEW_ENABLED) return false;
   if (textLength > 0) return false;
   if (attachments.length === 0) return false;
-  if (attachments.length > MAX_VISIBLE_ATTACHMENTS) return false;
   return attachments.every(
     (attachment) =>
       attachment.kind === "file" &&
@@ -80,7 +78,7 @@ export function isMediaOnlyAttachments(
  *   recipe: icon + name + size/kind, tooltip explains the click);
  * - an image whose `<img>` fails to load falls back to a file chip, exactly like
  *   the chat side does, so a moved file degrades instead of leaving a hole;
- * - past `MAX_VISIBLE_ATTACHMENTS` everything folds into a `+N` chip.
+ * - every attachment of the prompt is rendered — none is folded away.
  *
  * The main process owns the parsing (`splitAttachmentPrompt`), so this component
  * only renders — it never sees raw prompt text. Thumbnails go through the
@@ -95,9 +93,9 @@ export function SessionAttachments({
   source,
 }: SessionAttachmentsProps): React.JSX.Element | null {
   /**
-   * Attachment indices whose `<img>` failed to decode. Keyed by position within
-   * the visible slice (the same key the chat side uses); a row remounts when the
-   * entry changes, so a recycled row cannot inherit another entry's failures.
+   * Attachment indices whose `<img>` failed to decode. Keyed by attachment
+   * position (the same key the chat side uses); a row remounts when the entry
+   * changes, so a recycled row cannot inherit another entry's failures.
    */
   const [failedImages, setFailedImages] = useState<ReadonlySet<number>>(
     () => new Set(),
@@ -105,14 +103,11 @@ export function SessionAttachments({
 
   if (attachments.length === 0) return null;
 
-  const visible = attachments.slice(0, MAX_VISIBLE_ATTACHMENTS);
-  const hidden = Math.max(attachments.length - visible.length, 0);
-
   // Image slots, in attachment order: a previewable image that still resolves to
   // an on-disk path and has not failed to load.
   const imageSlots: { index: number; name: string; path: string }[] =
     IMAGE_PREVIEW_ENABLED
-      ? visible.flatMap((attachment, index) => {
+      ? attachments.flatMap((attachment, index) => {
           if (attachment.kind !== "file") return [];
           const path = attachment.path;
           if (path === undefined || path.length === 0) return [];
@@ -136,7 +131,7 @@ export function SessionAttachments({
 
   // Everything that is not (still) an image in the deck: files, folders,
   // conversation references, and images that failed to load.
-  const chips = visible
+  const chips = attachments
     .map((attachment, index) => ({ attachment, index }))
     .filter(({ index }) => !imageIndices.has(index) || failedImages.has(index));
 
@@ -169,9 +164,11 @@ export function SessionAttachments({
       )}
       <AnnotatedCopies
         copies={copies}
-        onReveal={onReveal === undefined ? undefined : (index) => onReveal(index)}
+        onReveal={
+          onReveal === undefined ? undefined : (index) => onReveal(index)
+        }
       />
-      {(chips.length > 0 || hidden > 0) && (
+      {chips.length > 0 && (
         <div className="imb-bubble-chips">
           {chips.map(({ attachment, index }) => {
             const chatId =
@@ -229,16 +226,6 @@ export function SessionAttachments({
               </button>
             );
           })}
-          {hidden > 0 && (
-            <span
-              className="imb-bubble-chip imb-bubble-chip-more"
-              title={t("${count} attachments in total", {
-                count: String(attachments.length),
-              })}
-            >
-              {`+${hidden}`}
-            </span>
-          )}
         </div>
       )}
     </div>

@@ -214,3 +214,48 @@ test("a boss prompt typed in the session view hides the per-turn hint", async ()
     transcript.locator(".imb-session-attachments .imb-bubble-chip-name"),
   ).toHaveText("draft.md");
 });
+
+/**
+ * A prompt's attachment block can list up to 16 files; every one of them becomes
+ * a chip (the old view folded everything past the fifth into a `+N` chip).
+ */
+test("a session prompt with more than five attachments renders every chip", async () => {
+  const session = app!;
+  const { window } = session;
+  const name = "Ada";
+  const employeeId = await createEmployee(window, name, "Researcher");
+  const chatId = await createChat(window, "E2E many prompt attachments");
+  await appendMessage(window, chatId, employeeId, "assistant placeholder");
+
+  const files = [
+    "a.md",
+    "b.md",
+    "c.md",
+    "d.md",
+    "e.md",
+    "f.md",
+    "g.md",
+    "h.md",
+  ];
+  const block = files
+    .map(
+      (file) =>
+        `- ${file} (text/markdown, 2.0 KB): ${session.dataRoot}/workdir/${file}`,
+    )
+    .join("\n");
+  await seedSessionTranscript(session, employeeId, chatId, [
+    { role: "user", text: `[Attachments]\n${block}` },
+    { role: "assistant", text: "收到 8 个文件。" },
+  ]);
+  await session.reload();
+
+  await thread(window).getByRole("button", { name }).click();
+  const transcript = window.locator(".imb-session-thread");
+  const chips = transcript.locator(
+    ".imb-session-attachments .imb-bubble-chip-name",
+  );
+  await expect(chips).toHaveCount(files.length);
+  await expect(chips.first()).toHaveText("a.md");
+  await expect(chips.last()).toHaveText("h.md");
+  await expect(transcript.locator(".imb-bubble-chip-more")).toHaveCount(0);
+});

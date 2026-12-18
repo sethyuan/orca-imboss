@@ -173,6 +173,7 @@ import {
   ROOM_LINGER_MS,
 } from "../../src/shared/constants/work-status";
 import { TASK_PROGRESS_REMINDER_INTERVAL_MS } from "../../src/shared/constants/task-progress-reminder";
+import { MAX_TOOL_ATTACHMENTS } from "../../src/shared/constants/attachments";
 import type {
   MessageAttachment,
   MessageStep,
@@ -3697,6 +3698,70 @@ async function runProjectContextChecks(): Promise<void> {
         fileAttached[0].type === "text/plain",
       JSON.stringify(fileAttached),
     );
+
+    // ── attachments: one message carries every file it attaches ───────────
+    const manyFiles: string[] = [];
+    for (let index = 0; index < MAX_TOOL_ATTACHMENTS; index += 1) {
+      const file = join(root, `many-${index}.txt`);
+      writeFileSync(file, `file ${index}\n`);
+      manyFiles.push(file);
+    }
+    await callTeamTool(sendMessageTool, "harness-attach-many", {
+      senderEmployeeId: 0,
+      chatId: attachGroup.id,
+      content: "sixteen attachments",
+      attachments: manyFiles,
+      notify: null,
+    });
+    const manyStored = listMessages(attachGroup.id).at(-1);
+    check(
+      "imb_send_message stores every attachment up to the 16-file cap",
+      manyStored?.attachments?.length === MAX_TOOL_ATTACHMENTS &&
+        MAX_TOOL_ATTACHMENTS === 16 &&
+        manyStored?.attachmentsTotal === MAX_TOOL_ATTACHMENTS,
+      `stored=${manyStored?.attachments?.length} total=${manyStored?.attachmentsTotal}`,
+    );
+    check(
+      "imb_send_message rejects an attachment list over the cap instead of truncating",
+      await rejects(() =>
+        callTeamTool(sendMessageTool, "harness-attach-over", {
+          senderEmployeeId: 0,
+          chatId: attachGroup.id,
+          content: "seventeen attachments",
+          attachments: [...manyFiles, plainFile],
+          notify: null,
+        }),
+      ),
+    );
+    const askTool = tools.find((candidate) => candidate.name === "imb_ask");
+    const paramsOf = (
+      tool: (typeof tools)[number] | undefined,
+    ): Record<string, unknown> =>
+      (tool?.parameters as { properties?: Record<string, unknown> } | undefined)
+        ?.properties ?? {};
+    check(
+      "neither imb_send_message nor imb_ask accepts attachmentTotal any more",
+      !("attachmentTotal" in paramsOf(sendMessageTool)) &&
+        askTool !== undefined &&
+        !("attachmentTotal" in paramsOf(askTool)),
+    );
+    if (manyStored !== undefined) {
+      // A legacy row: 16 reported, only 5 stored (the old tool cut the list).
+      const legacy = JSON.stringify({
+        attachments: manyStored.attachments?.slice(0, 5) ?? [],
+        total: 16,
+      });
+      getDB()
+        .prepare("UPDATE messages SET attachments = ? WHERE id = ?")
+        .run(legacy, manyStored.id);
+      const readBack = getMessageById(manyStored.id);
+      check(
+        "a legacy truncated row still reads back its stored attachments and reported total",
+        readBack?.attachments?.length === 5 &&
+          readBack?.attachmentsTotal === 16,
+        `stored=${readBack?.attachments?.length} total=${readBack?.attachmentsTotal}`,
+      );
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

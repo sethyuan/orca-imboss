@@ -144,7 +144,6 @@ export function AskCard({
   const attachmentView = useMessageAttachments({
     messageId: message.id,
     attachments: message.attachments,
-    attachmentsTotal: message.attachmentsTotal,
   });
   // The files the boss attached to *this* answer. They live on the answer
   // message, so this view must be bound to that message's id (the reveal IPC
@@ -154,7 +153,6 @@ export function AskCard({
   const answerAttachmentView = useMessageAttachments({
     messageId: answer?.id ?? message.id,
     attachments: answer?.attachments ?? null,
-    attachmentsTotal: answer?.attachmentsTotal ?? null,
   });
 
   // Rehydrate when the folded answer arrives after mount (thread reload).
@@ -188,7 +186,6 @@ export function AskCard({
         messageId={message.id}
         content={message.content}
         attachments={message.attachments}
-        attachmentsTotal={message.attachmentsTotal}
         resolveMention={resolveMention}
         avatar={
           <EmployeeAvatar

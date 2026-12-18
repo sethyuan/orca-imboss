@@ -1,7 +1,6 @@
 import { chatPreviewBodyText } from "@shared/chat-preview";
 import {
   MAX_ATTACHMENT_BYTES,
-  MAX_ATTACHMENT_TOTAL,
   MAX_USER_ATTACHMENTS,
 } from "@shared/constants/attachments";
 import { ASSISTANT_ID } from "@shared/constants/employees";
@@ -425,13 +424,8 @@ export function appendMessage(
       );
     }
   }
-  const attachmentTotal = validateAttachmentTotal(
-    options.attachmentTotal,
-    attachments,
-  );
-
   const createdAt = Math.floor(Date.now() / 1000);
-  const attachmentsJson = serializeAttachments(attachments, attachmentTotal);
+  const attachmentsJson = serializeAttachments(attachments);
   const commentsJson = serializeComments(comments);
   const notifyJson = serializeNotifiedEmployeeIds(notifiedEmployeeIds);
   // The `steps` column also carries the task-group link; write the blob when
@@ -567,7 +561,6 @@ export function updateImageGeneration(
         [...(parseAttachments(row.attachments) ?? []), patch.attachment].slice(
           -MAX_IMAGE_GENERATIONS,
         ),
-        undefined,
       )
     : null;
   db.prepare(
@@ -816,19 +809,15 @@ export function validateComments(
 }
 
 /**
- * Serialize attachment metadata (and the true total when it exceeds the rows
- * actually stored) into the single `attachments` column.
+ * Serialize attachment metadata into the single `attachments` column. Legacy
+ * rows may also carry a `total` (see `Message.attachmentsTotal`); new rows
+ * never do, since every attachment a message carries is stored.
  */
 function serializeAttachments(
   attachments: MessageAttachment[] | undefined,
-  total: number | undefined,
 ): string | null {
   if (attachments === undefined) return null;
-  const payload: { attachments: MessageAttachment[]; total?: number } = {
-    attachments,
-  };
-  if (total !== undefined && total > attachments.length) payload.total = total;
-  return JSON.stringify(payload);
+  return JSON.stringify({ attachments });
 }
 
 /**
@@ -973,31 +962,4 @@ export function validateMessageAttachments(
     result.push(attachment);
   }
   return result;
-}
-
-/**
- * Validate the tool-supplied true attachment count. It must be an integer
- * between the number of rows actually stored and `MAX_ATTACHMENT_TOTAL`; when
- * omitted it defaults to the number of stored rows. The total is only
- * meaningful alongside attachments.
- */
-function validateAttachmentTotal(
-  total: number | undefined,
-  attachments: MessageAttachment[] | undefined,
-): number | undefined {
-  if (attachments === undefined) {
-    if (total !== undefined) {
-      throw new Error("attachmentTotal requires attachments.");
-    }
-    return undefined;
-  }
-  if (total === undefined) return attachments.length;
-  if (
-    !Number.isSafeInteger(total) ||
-    total < attachments.length ||
-    total > MAX_ATTACHMENT_TOTAL
-  ) {
-    throw new Error("Attachment total is out of range.");
-  }
-  return total;
 }

@@ -7,7 +7,6 @@ import {
 } from "@shared/constants/agent_tools";
 import {
   MAX_ATTACHMENT_BYTES,
-  MAX_ATTACHMENT_TOTAL,
   MAX_TOOL_ATTACHMENTS,
 } from "@shared/constants/attachments";
 import { ASSISTANT_ID } from "@shared/constants/employees";
@@ -239,7 +238,6 @@ async function performSendMessage(
     /** Task group a `progress` card links to (required alongside `steps`). */
     groupChatId?: number;
     attachments?: string[];
-    attachmentTotal?: number;
     /** Participants to wake; `null`/absent means nobody is woken. */
     notify?: number[] | null;
     notifyPrompt?: string;
@@ -297,7 +295,6 @@ async function performSendMessage(
       steps: input.steps,
       groupChatId: input.groupChatId,
       attachments,
-      attachmentTotal: input.attachmentTotal,
       // Recorded so a later read still knows this message woke those people
       // (the work-status view shows it as the sender's bubble).
       notifiedEmployeeIds: input.notify ?? undefined,
@@ -466,7 +463,10 @@ interface MessageBrief {
    */
   groupChatId?: number;
   attachments?: MessageAttachment[];
-  /** True attachment count when it exceeds the metadata rows forwarded. */
+  /**
+   * True attachment count of a legacy message whose stored rows are fewer than
+   * the files its sender attached (old tool runs truncated the list).
+   */
   attachmentsTotal?: number;
   createdAt: number;
 }
@@ -987,9 +987,10 @@ function sendMessageTool(env: AgentEnvironment): AnyPiTool {
     label: "Send message",
     description:
       "Send a message into a chat as one of the active participants, with optional file/folder-path attachments " +
-      "(at most 5; pass `attachmentTotal` when more files were produced) and notifications to other " +
-      "participants. A directory path is attached as a folder attachment (kind `folder`, absolute path only — " +
-      "mirrors choosing a folder in the UI). `kind` is `text` (the default) or `report` to report a finished task's result. " +
+      "(at most 16; a longer list is rejected — attach the relevant paths and name the rest in `content` instead, " +
+      "or split them across messages) and notifications to other participants. A directory path is attached as a " +
+      "folder attachment (kind `folder`, absolute path only — mirrors choosing a folder in the UI). " +
+      "`kind` is `text` (the default) or `report` to report a finished task's result. " +
       "`notify` is required: pass the ids of the participants that must be woken, or `null` when nobody " +
       "should be woken. `alert` is optional: a `report` already raises an OS notification for the boss " +
       "(its text is taken from `content`), and `alert` replaces that text or alerts him about any other " +
@@ -1006,12 +1007,9 @@ function sendMessageTool(env: AgentEnvironment): AnyPiTool {
         Type.Array(Type.String(), {
           maxItems: MAX_TOOL_ATTACHMENTS,
           description:
-            "Absolute paths of files or directories to attach. A directory becomes a folder attachment " +
+            "Absolute paths of files or directories to attach (at most 16). A directory becomes a folder attachment " +
             "(kind `folder`, absolute path only), the same shape a folder chosen in the UI produces.",
         }),
-      ),
-      attachmentTotal: Type.Optional(
-        Type.Integer({ minimum: 0, maximum: MAX_ATTACHMENT_TOTAL }),
       ),
       // Required, and nullable on purpose: notifying someone is a decision the
       // caller has to make explicit (an assignment with no `notify` stays
@@ -1061,7 +1059,6 @@ function sendMessageTool(env: AgentEnvironment): AnyPiTool {
         kind?: "text" | "report";
         content: string;
         attachments?: string[];
-        attachmentTotal?: number;
         notify: number[] | null;
         alert?: string | null;
       };
@@ -1071,7 +1068,6 @@ function sendMessageTool(env: AgentEnvironment): AnyPiTool {
         kind: input.kind ?? "text",
         content: input.content,
         attachments: input.attachments,
-        attachmentTotal: input.attachmentTotal,
         notify: input.notify,
         alert: input.alert,
       });
@@ -1859,7 +1855,7 @@ function askTool(
       "may also carry a top-level `supplement` string next to `answers`: extra instructions the boss " +
       "wrote beyond the questions (absent when empty, and the only content when they answered no " +
       "question). Treat `supplement` as part of the answer and follow it. " +
-      "Attachments are capped at 5; pass `attachmentTotal` when more files were produced.",
+      "Attachments are capped at 16; a longer list is rejected, so name the rest in the question text.",
     promptSnippet: "ask the boss a question set",
     parameters: Type.Object({
       chatId: Type.Integer({ minimum: 1 }),
@@ -1882,9 +1878,6 @@ function askTool(
       }),
       attachments: Type.Optional(
         Type.Array(Type.String(), { maxItems: MAX_TOOL_ATTACHMENTS }),
-      ),
-      attachmentTotal: Type.Optional(
-        Type.Integer({ minimum: 0, maximum: MAX_ATTACHMENT_TOTAL }),
       ),
       // The card alerts by default (the notification text is the first
       // question); this only replaces that text, e.g. when the first question is
@@ -1918,7 +1911,6 @@ function askTool(
           }[];
         };
         attachments?: string[];
-        attachmentTotal?: number;
         alert?: string | null;
       };
       const wakeGroup = readWakeGroup(
@@ -1973,7 +1965,6 @@ function askTool(
         // worse than showing nothing.
         ...(groupChatId === null ? {} : { groupChatId }),
         attachments: input.attachments,
-        attachmentTotal: input.attachmentTotal,
         alert: input.alert,
         ...(alertTitle === undefined ? {} : { alertTitle }),
       });

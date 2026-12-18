@@ -51,12 +51,6 @@
   opacity: 0.6;
 }
 
-.imb-bubble-chip-more {
-  cursor: default;
-  font-weight: 600;
-  opacity: 0.85;
-}
-
 .imb-bubble-attachment-error {
   margin-bottom: 6px;
   font-size: var(--imb-text-xs);

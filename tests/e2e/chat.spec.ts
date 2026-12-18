@@ -231,3 +231,108 @@ test("the send action is a labelled button, not an icon", async () => {
   await expect(send).toHaveText("Send");
   await expect(send.locator("svg")).toHaveCount(0);
 });
+
+/** Paste `count` small plain-text files into the chat composer. */
+async function pasteTextFiles(
+  window: LaunchedApp["window"],
+  count: number,
+): Promise<void> {
+  await window.evaluate(async (total: number) => {
+    const transfer = new DataTransfer();
+    for (let index = 0; index < total; index += 1) {
+      transfer.items.add(
+        new File([`note ${index}\n`], `note-${index}.txt`, {
+          type: "text/plain",
+        }),
+      );
+    }
+    const target = document.querySelector(".imb-chat-input-wrap");
+    if (target === null) throw new Error("composer not found");
+    target.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: transfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }, count);
+}
+
+/** Paste `count` small PNG pictures into the chat composer. */
+async function pastePictures(
+  window: LaunchedApp["window"],
+  count: number,
+): Promise<void> {
+  await window.evaluate(async (total: number) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 48;
+    const ctx = canvas.getContext("2d");
+    if (ctx === null) throw new Error("canvas unavailable");
+    ctx.fillStyle = "#3b6fd4";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((result) => resolve(result), "image/png"),
+    );
+    if (blob === null) throw new Error("png unavailable");
+    const transfer = new DataTransfer();
+    for (let index = 0; index < total; index += 1) {
+      transfer.items.add(
+        new File([blob], `shot-${index}.png`, { type: "image/png" }),
+      );
+    }
+    const target = document.querySelector(".imb-chat-input-wrap");
+    if (target === null) throw new Error("composer not found");
+    target.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: transfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }, count);
+}
+
+/**
+ * A message's attachments are all shown: nothing folds into a `+N` chip, so
+ * every file stays an interactive chip (the old cap rendered the first five
+ * and hid the rest).
+ */
+test("a message with more than five file attachments renders every one of them", async () => {
+  const session = app!;
+  const { window } = session;
+  await createChat(window, "E2E all attachments");
+  await session.reload();
+  await listRows(window).filter({ hasText: "E2E all attachments" }).click();
+
+  await pasteTextFiles(window, 8);
+  await expect(window.locator(".imb-attached-file-thumb")).toHaveCount(8);
+  await window.getByRole("button", { name: "Send" }).click();
+
+  const bubble = thread(window).locator(".imb-msg.imb-self");
+  await expect(bubble).toHaveCount(1);
+  const chips = bubble.locator("button.imb-bubble-chip");
+  await expect(chips).toHaveCount(8);
+  // The last one is a real control, not a hidden remainder.
+  await expect(chips.last()).toBeEnabled();
+  await expect(thread(window).locator(".imb-bubble-chip-more")).toHaveCount(0);
+  await expect(thread(window).getByText(/^\+\d+$/)).toHaveCount(0);
+});
+
+test("a message with more than five pictures keeps every one in the deck", async () => {
+  const session = app!;
+  const { window } = session;
+  await createChat(window, "E2E all pictures");
+  await session.reload();
+  await listRows(window).filter({ hasText: "E2E all pictures" }).click();
+
+  await pastePictures(window, 7);
+  await expect(window.locator(".imb-attached-file-thumb")).toHaveCount(7);
+  await window.getByRole("button", { name: "Send" }).click();
+
+  const bubble = thread(window).locator(".imb-msg.imb-self");
+  await expect(bubble).toHaveCount(1);
+  await expect(bubble.locator(".imb-image-card")).toHaveCount(7);
+  await expect(bubble.locator(".imb-image-stack-count")).toHaveText("1 / 7");
+  await expect(thread(window).locator(".imb-bubble-chip-more")).toHaveCount(0);
+});

@@ -23,11 +23,6 @@ export interface MessageBubbleProps {
    * Rendered above the message's own words — see `../comment-card`.
    */
   comments?: MessageComment[] | null;
-  /**
-   * True attachment count. May exceed `attachments.length` when an agent only
-   * forwarded the first few; drives the `+N` overflow chip.
-   */
-  attachmentsTotal?: number | null;
   /** Avatar node (left side for other-messages, right side for self). */
   avatar: React.ReactNode;
   /**
@@ -65,7 +60,6 @@ export function MessageBubble({
   content,
   attachments,
   comments = null,
-  attachmentsTotal,
   avatar,
   markdown = false,
   resolveMention,
@@ -76,7 +70,6 @@ export function MessageBubble({
   const attachmentView = useMessageAttachments({
     messageId,
     attachments,
-    attachmentsTotal,
   });
   // A send that carried only files stores the generated `Attached: …` blurb as its
   // text. It is a duplicate of the thumbnails/chips above (and English baked into the

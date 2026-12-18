@@ -243,9 +243,10 @@ export interface Message {
    */
   notifiedEmployeeIds: number[] | null;
   /**
-   * True number of attachments the sender produced. May exceed
-   * `attachments.length` when an agent only forwarded the first few; `null`
-   * when the message has no attachments.
+   * Number of attachments a **legacy** row reports: rows written while agent
+   * tools still truncated their attachment list may exceed `attachments.length`
+   * (those extra files were never stored). New rows always equal it; `null`
+   * when the message has no attachments. The renderer never draws the excess.
    */
   attachmentsTotal: number | null;
   /**
@@ -393,12 +394,6 @@ export interface AppendMessageOptions {
    */
   notifiedEmployeeIds?: number[];
   attachments?: MessageAttachment[];
-  /**
-   * True attachment count when it exceeds `attachments.length` (agent tools
-   * that forward only the first `MAX_TOOL_ATTACHMENTS` paths). Defaults to
-   * `attachments.length`.
-   */
-  attachmentTotal?: number;
   /**
    * Mark this message as an image generation (`kind: "image"`): `"generating"`
    * while the model runs, then updated through `updateImageGeneration`.
