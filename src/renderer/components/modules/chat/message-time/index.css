@@ -132,3 +132,14 @@
     pointer-events: auto;
   }
 }
+
+/*
+ * Read-this-message toggle. Shares the copy chip's recipe; while this very
+ * message is being read aloud the glyph flips to "stop" and the chip stays
+ * visible without hover, so the boss can stop from the row itself.
+ */
+.imb-msg-speak-active {
+  opacity: 1;
+  pointer-events: auto;
+  color: var(--imb-accent);
+}

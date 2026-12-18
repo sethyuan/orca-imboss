@@ -20,6 +20,7 @@ import {
   initTaskProgressReminder,
   stopTaskProgressReminder,
 } from "../task-progress-reminder";
+import { initTts } from "../tts/speaker";
 import type { Handler } from "../rpc/types";
 import { APP_VERSION } from "../version";
 import { createMapBinder } from "../rpc/binders";
@@ -167,6 +168,7 @@ export async function runServer(argv: string[]): Promise<void> {
   initChatRetention();
   initDatabaseMaintenance();
   initTaskProgressReminder();
+  initTts();
   void refreshModelStore(new AbortController().signal);
 
   installShutdown(async () => {

@@ -76,3 +76,40 @@
   background: var(--imb-danger);
   color: #fff;
 }
+
+/*
+ * "Stop speaking" control: a small chip in the band's no-drag area, left of the
+ * theme switch. Only rendered while an utterance is playing, so it never
+ * reserves space when idle.
+ */
+.imb-titlebar-tts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  margin-right: var(--imb-space-2);
+  padding: 0 10px;
+  border: 1px solid var(--imb-border);
+  border-radius: var(--imb-radius-chip);
+  background: var(--imb-surface);
+  color: var(--imb-fg);
+  font-size: var(--imb-text-xs);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.imb-titlebar-tts:hover {
+  background: color-mix(in oklch, var(--imb-fg) 8%, var(--imb-surface));
+}
+
+.imb-titlebar-tts:active {
+  background: color-mix(in oklch, var(--imb-fg) 14%, var(--imb-surface));
+}
+
+.imb-titlebar-tts:focus-visible {
+  outline: none;
+  box-shadow: var(--imb-focus-ring), var(--imb-elev-raised);
+}

@@ -35,6 +35,18 @@ export interface MockModelOptions {
    * token counters and the spend report has something to sum.
    */
   emitUsage?: boolean;
+  /**
+   * Have the first completion call one tool instead of streaming prose: the
+   * model requests `toolCall.name` with these arguments, the SDK runs the real
+   * built-in tool, and the follow-up completion answers in plain text. Used to
+   * drive read-aloud through a genuine `imb_send_message` → `appendMessage`.
+   */
+  toolCall?: {
+    name: string;
+    arguments: Record<string, unknown>;
+    /** Text streamed on the follow-up (post-tool) completion. */
+    followUpText?: string;
+  };
 }
 
 interface RunningServer {
@@ -88,6 +100,38 @@ function startServer(options: MockModelOptions): Promise<RunningServer> {
         })}\n\n`;
 
       response.write(chunk({ role: "assistant", content: "" }));
+      if (options.toolCall !== undefined && requests === 1) {
+        const call = options.toolCall;
+        response.write(
+          chunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "call_mock_1",
+                type: "function",
+                function: {
+                  name: call.name,
+                  arguments: JSON.stringify(call.arguments),
+                },
+              },
+            ],
+          }),
+        );
+        response.write(chunk({}, "tool_calls"));
+        response.write("data: [DONE]\n\n");
+        response.end();
+        return;
+      }
+      if (options.toolCall !== undefined) {
+        // Follow-up after the tool result: a short plain answer ends the turn.
+        response.write(
+          chunk({ content: options.toolCall.followUpText ?? "done" }),
+        );
+        response.write(chunk({}, "stop"));
+        response.write("data: [DONE]\n\n");
+        response.end();
+        return;
+      }
       let sent = 0;
       const timer = setInterval(() => {
         sent += 1;

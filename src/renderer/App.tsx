@@ -2,6 +2,8 @@ import { SPEND_STATS_ENABLED } from "@shared/constants/spend";
 import { useEffect } from "react";
 import { parseSessionKey, useApp, type AppModule } from "./app-store";
 import { AppShell } from "./components/app-shell";
+import { ModuleNotice } from "./components/module-notice";
+import { clearTtsError } from "./tts-player";
 import { AgentSessionModule } from "./components/modules/agent-session/agent-session-module";
 import { ChatModule } from "./components/modules/chat/chat-module";
 import { CronModule } from "./components/modules/cron/cron-module";
@@ -45,8 +47,16 @@ export default function App(): React.JSX.Element {
       {/* Remote-only: the backend's folder picker, driven by any flow that
           needs a path on the server (see `remote-files.ts`). */}
       <PathBrowserModal />
+      <TtsNotice />
     </>
   );
+}
+
+/** One-shot, non-modal toast for a read-aloud failure (the message is already sanitized). */
+function TtsNotice(): React.JSX.Element | null {
+  const { tts } = useApp();
+  if (tts.error === null) return null;
+  return <ModuleNotice message={tts.error} onDismiss={clearTtsError} />;
 }
 
 function ActiveModule(): React.JSX.Element {

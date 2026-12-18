@@ -1,7 +1,9 @@
 import { t } from "@shared/l10n";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useApp } from "../../../../app-store";
 import { copyToClipboard } from "../../../../clipboard";
-import { IconCheck, IconCopy } from "../../../icons";
+import { toggleSpeakMessage } from "../../../../tts-player";
+import { IconCheck, IconCopy, IconHalt, IconPlay } from "../../../icons";
 import "./index.css";
 
 /** How long the "copied" state (check glyph + label) stays before resetting. */
@@ -17,6 +19,11 @@ export interface MessageTimeProps {
    * no button.
    */
   copyMarkdown?: string | null;
+  /**
+   * Row id of this message when it offers "Read this message". The caller
+   * decides via `chat/speech-source.ts`; `null`/`undefined` renders no button.
+   */
+  speakMessageId?: number | null;
 }
 
 /**
@@ -38,18 +45,61 @@ export interface MessageTimeProps {
 export function MessageTime({
   label,
   copyMarkdown,
+  speakMessageId,
 }: MessageTimeProps): React.JSX.Element | null {
   const showTime = label != null && label.length > 0;
   const copyText =
     copyMarkdown != null && copyMarkdown.trim().length > 0
       ? copyMarkdown
       : null;
-  if (!showTime && copyText === null) return null;
+  const speakId =
+    typeof speakMessageId === "number" && Number.isSafeInteger(speakMessageId)
+      ? speakMessageId
+      : null;
+  if (!showTime && copyText === null && speakId === null) return null;
   return (
     <span className="imb-msg-meta">
+      {speakId !== null && <SpeakButton messageId={speakId} />}
       {copyText !== null && <CopyMarkdownButton text={copyText} />}
       {showTime && <span className="imb-msg-time">{label}</span>}
     </span>
+  );
+}
+
+/**
+ * "Read this message" / "Stop speaking" toggle. Reads the shared speaking
+ * state so the glyph flips while this very message is being read aloud (and
+ * stays visible then — see `.imb-msg-speak-active` in index.css).
+ */
+function SpeakButton({
+  messageId,
+}: {
+  messageId: number;
+}): React.JSX.Element | null {
+  const { tts } = useApp();
+  // Only a usable configuration offers reading; the "read aloud automatically"
+  // switch does not gate manual reading.
+  if (!tts.canRead) return null;
+  const active =
+    tts.speaking && tts.messageId === messageId && tts.source === "manual";
+  const label = active ? t("Stop speaking") : t("Read this message");
+  return (
+    <button
+      type="button"
+      className={`imb-msg-copy imb-msg-speak${active ? " imb-msg-speak-active" : ""}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        toggleSpeakMessage(messageId);
+      }}
+      aria-label={label}
+      title={label}
+    >
+      {active ? (
+        <IconHalt className="imb-icon imb-2xs" />
+      ) : (
+        <IconPlay className="imb-icon imb-2xs" />
+      )}
+    </button>
   );
 }
 

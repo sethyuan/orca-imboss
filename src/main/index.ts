@@ -64,6 +64,7 @@ import {
   stopTaskProgressReminder,
 } from "./task-progress-reminder";
 import { initTheme } from "./theme";
+import { initTts } from "./tts/speaker";
 import { initUpdater } from "./updater";
 import {
   initWindowShortcut,
@@ -284,6 +285,7 @@ app.whenReady().then(() => {
   // see `task-progress-reminder.ts`. Kept on the real cadence in E2E: an app
   // instance there lives a few seconds, long before the first delayed scan.
   initTaskProgressReminder();
+  initTts();
 
   // Retry a human turn whose agent run never finished because the app quit,
   // crashed or was killed: one delayed, bounded pass that only wakes the

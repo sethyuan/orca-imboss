@@ -1,0 +1,227 @@
+.imb-voice-status {
+  margin-bottom: var(--imb-space-4);
+  padding: 8px 12px;
+  border: 1px solid var(--imb-border);
+  border-radius: var(--imb-radius-md);
+  background: var(--imb-surface);
+  color: var(--imb-fg);
+  font-size: var(--imb-text-sm);
+  line-height: var(--imb-leading-tight);
+}
+
+.imb-voice-status-warn {
+  border-color: var(--imb-warn, var(--imb-border));
+}
+
+.imb-voice-row {
+  display: flex;
+  align-items: center;
+  gap: var(--imb-space-2);
+  flex-wrap: wrap;
+}
+
+.imb-voice-row .imb-input,
+.imb-voice-row .imb-select,
+.imb-voice-row .imb-voice-model-wrap {
+  flex: 1;
+  min-width: 200px;
+}
+
+/*
+ * Model field: a free-text input with its own suggestion panel (see
+ * model-combo.tsx — no native datalist, so Chromium never draws a second
+ * arrow), dressed exactly like a Select: same box metrics, the same caret
+ * glyph at the same offset, the same hover border.
+ */
+.imb-voice-model-input {
+  padding-right: 28px;
+}
+
+.imb-voice-model-wrap:hover .imb-voice-model-input:not(:disabled) {
+  border-color: var(--imb-fg);
+}
+
+.imb-voice-model-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--imb-muted);
+  cursor: pointer;
+}
+
+.imb-voice-model-toggle:hover {
+  color: var(--imb-fg);
+}
+
+.imb-voice-model-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--imb-focus-ring);
+  border-radius: var(--imb-radius-sm);
+}
+
+.imb-voice-model-caret {
+  transition: transform var(--imb-motion-fast) var(--imb-ease-standard);
+}
+
+.imb-voice-model-caret.imb-is-open {
+  transform: rotate(180deg);
+}
+
+.imb-voice-model-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.imb-voice-rate {
+  display: flex;
+  align-items: center;
+  gap: var(--imb-space-2);
+  flex-wrap: wrap;
+}
+
+/*
+ * Speaking-rate slider: custom track + vertical rounded-rectangle thumb with
+ * no border (the app's own slider style, see `.imb-crop-slider` in the avatar
+ * cropper). Thumb, hover, focus and disabled states all use theme tokens so
+ * they stay legible in both themes.
+ */
+.imb-voice-rate-slider {
+  flex: 1;
+  min-width: 180px;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.imb-voice-rate-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--imb-radius-pill);
+  background: var(--imb-border);
+}
+
+.imb-voice-rate-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 8px;
+  height: 18px;
+  margin-top: -7px;
+  border: none;
+  border-radius: 4px;
+  background: var(--imb-accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition:
+    transform var(--imb-motion-fast) var(--imb-ease-standard),
+    background var(--imb-motion-fast) var(--imb-ease-standard);
+}
+
+.imb-voice-rate-slider:hover::-webkit-slider-thumb {
+  background: color-mix(in oklch, var(--imb-accent) 86%, var(--imb-fg));
+}
+
+.imb-voice-rate-slider:active::-webkit-slider-thumb {
+  transform: scaleX(1.15);
+}
+
+.imb-voice-rate-slider:focus-visible {
+  outline: none;
+}
+
+.imb-voice-rate-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: var(--imb-focus-ring);
+}
+
+.imb-voice-rate-slider:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.imb-voice-rate-value {
+  width: 44px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--imb-muted);
+  font-size: var(--imb-text-sm);
+}
+
+.imb-voice-rate-presets {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.imb-voice-rate-preset {
+  padding: 2px 8px;
+  border: 1px solid var(--imb-border);
+  border-radius: var(--imb-radius-chip);
+  background: var(--imb-surface);
+  color: var(--imb-muted);
+  font-size: var(--imb-text-xs);
+  cursor: pointer;
+}
+
+.imb-voice-rate-preset-active {
+  color: var(--imb-fg);
+  border-color: var(--imb-accent);
+}
+
+.imb-voice-kinds {
+  display: flex;
+  align-items: center;
+  gap: var(--imb-space-4);
+}
+
+.imb-voice-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--imb-text-sm);
+}
+
+.imb-voice-note {
+  margin-top: 6px;
+  color: var(--imb-muted);
+  font-size: var(--imb-text-xs);
+}
+
+.imb-voice-error {
+  margin: 0 0 var(--imb-space-3);
+  color: var(--imb-danger);
+  font-size: var(--imb-text-sm);
+}
+
+.imb-voice-privacy {
+  margin: var(--imb-space-2) 0 0;
+  color: var(--imb-muted);
+  font-size: var(--imb-text-xs);
+  line-height: 1.5;
+}
+
+.imb-voice-confirm-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--imb-text-sm);
+  line-height: 1.5;
+}
+
+.imb-voice-loading {
+  color: var(--imb-muted);
+  font-size: var(--imb-text-sm);
+}

@@ -23,10 +23,6 @@
     box-shadow var(--imb-motion-fast) var(--imb-ease-standard);
 }
 
-.imb-select:hover:not(:disabled) {
-  border-color: var(--imb-fg);
-}
-
 .imb-select:focus-visible {
   outline: none;
   border-color: var(--imb-accent);

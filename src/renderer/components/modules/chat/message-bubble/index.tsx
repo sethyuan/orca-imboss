@@ -47,6 +47,12 @@ export interface MessageBubbleProps {
    * a row qualifies lives in `message-item` (`chat/copy-markdown.ts`).
    */
   copyMarkdown?: string | null;
+  /**
+   * Row id when this message offers "Read this message" (decided in
+   * `message-item` via `chat/speech-source.ts`); `null`/undefined renders no
+   * button.
+   */
+  speakMessageId?: number | null;
 }
 
 /**
@@ -66,6 +72,7 @@ export function MessageBubble({
   onMentionClick,
   timeLabel,
   copyMarkdown,
+  speakMessageId,
 }: MessageBubbleProps): React.JSX.Element {
   const attachmentView = useMessageAttachments({
     messageId,
@@ -107,7 +114,11 @@ export function MessageBubble({
           ) : (
             <span className="imb-bubble-text">{body}</span>
           ))}
-        <MessageTime label={timeLabel} copyMarkdown={copyMarkdown} />
+        <MessageTime
+          label={timeLabel}
+          copyMarkdown={copyMarkdown}
+          speakMessageId={speakMessageId}
+        />
       </div>
     </div>
   );

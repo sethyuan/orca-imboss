@@ -51,6 +51,15 @@ import type {
   SpendReport,
   StagedRestore,
   ThemeState,
+  TtsCancelledEvent,
+  TtsCatalog,
+  TtsChunkEvent,
+  TtsConfigPatch,
+  TtsErrorEvent,
+  TtsFinishedEvent,
+  TtsSpeakResult,
+  TtsStartedEvent,
+  TtsState,
   UpdaterState,
   WindowShortcutState,
   WindowShortcutUpdate,
@@ -897,6 +906,36 @@ const api = {
     /** "The snapshot is stale" — re-read `rooms`. Coalesced main-side. */
     onChanged: (cb: (payload: WorkStatusChangedPayload) => void) =>
       on<WorkStatusChangedPayload>("workStatus:changed", cb),
+  },
+
+  tts: {
+    getState: () => ipcRenderer.invoke("tts:getState") as Promise<TtsState>,
+    updateConfig: (patch: TtsConfigPatch) =>
+      ipcRenderer.invoke("tts:updateConfig", patch) as Promise<TtsState>,
+    setKey: (apiKey: string) =>
+      ipcRenderer.invoke("tts:setKey", apiKey) as Promise<TtsState>,
+    clearKey: () => ipcRenderer.invoke("tts:clearKey") as Promise<TtsState>,
+    refreshCatalog: () =>
+      ipcRenderer.invoke("tts:refreshCatalog") as Promise<TtsCatalog>,
+    preview: () => ipcRenderer.invoke("tts:preview") as Promise<TtsSpeakResult>,
+    speakMessage: (messageId: number) =>
+      ipcRenderer.invoke(
+        "tts:speakMessage",
+        messageId,
+      ) as Promise<TtsSpeakResult>,
+    stop: () => ipcRenderer.invoke("tts:stop") as Promise<void>,
+    onStarted: (cb: (event: TtsStartedEvent) => void) =>
+      on<TtsStartedEvent>("tts:started", cb),
+    onChunk: (cb: (event: TtsChunkEvent) => void) =>
+      on<TtsChunkEvent>("tts:chunk", cb),
+    onError: (cb: (event: TtsErrorEvent) => void) =>
+      on<TtsErrorEvent>("tts:error", cb),
+    onCancelled: (cb: (event: TtsCancelledEvent) => void) =>
+      on<TtsCancelledEvent>("tts:cancelled", cb),
+    onFinished: (cb: (event: TtsFinishedEvent) => void) =>
+      on<TtsFinishedEvent>("tts:finished", cb),
+    onStateChanged: (cb: (state: TtsState) => void) =>
+      on<TtsState>("tts:stateChanged", cb),
   },
 };
 

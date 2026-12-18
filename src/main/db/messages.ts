@@ -72,10 +72,14 @@ const MAX_IMAGE_MODEL_LENGTH = 256;
 /**
  * Synchronous observers notified after every successful `appendMessage`.
  * Used by the IM integrations manager to forward agent output to a linked
- * platform. Listeners must never throw and must not block the insert path —
+ * platform, and by read-aloud (which needs `options.silent`, not stored on the
+ * row). Listeners must never throw and must not block the insert path —
  * asynchronous work is the listener's responsibility (fire-and-forget).
  */
-type MessageAppendedListener = (message: Message) => void;
+type MessageAppendedListener = (
+  message: Message,
+  options: AppendMessageOptions,
+) => void;
 const appendedListeners = new Set<MessageAppendedListener>();
 
 /** Register an append observer; returns an unsubscribe function. */
@@ -88,10 +92,13 @@ export function onMessageAppended(
   };
 }
 
-function emitMessageAppended(message: Message): void {
+function emitMessageAppended(
+  message: Message,
+  options: AppendMessageOptions,
+): void {
   for (const listener of appendedListeners) {
     try {
-      listener(message);
+      listener(message, options);
     } catch (err) {
       console.error(
         "[messages] append listener failed:",
@@ -517,7 +524,7 @@ export function appendMessage(
     image_model: imageModel,
     created_at: createdAt,
   });
-  emitMessageAppended(message);
+  emitMessageAppended(message, options);
   return message;
 }
 

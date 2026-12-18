@@ -24,14 +24,16 @@ const DIRECTORIES = [
  * Single files carried in addition to the directories above. All of them can
  * hold secrets — `agent/auth.json` provider API keys, `agent/models.json` keys
  * for custom providers, `agent/mcp.json` MCP server env/headers,
- * `integrations.json` IM bot tokens — so a backup always contains credentials
- * in plain text by design (the UI warns about this on export).
+ * `integrations.json` IM bot tokens, `tts.json` the read-aloud API key — so a
+ * backup always contains credentials in plain text by design (the UI warns
+ * about this on export).
  */
 const FILES = [
   "agent/auth.json",
   "agent/models.json",
   "agent/mcp.json",
   "integrations.json",
+  "tts.json",
 ] as const;
 
 /** Archive path of the database snapshot (written from a live backup, not the file). */

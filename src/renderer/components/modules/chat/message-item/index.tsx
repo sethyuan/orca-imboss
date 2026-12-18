@@ -8,6 +8,7 @@ import { AnswerCard } from "../answer-card";
 import { AskCard } from "../ask-card";
 import { ChatCard } from "../chat-card";
 import { markdownCopySource } from "../copy-markdown";
+import { speechSource } from "../speech-source";
 import { ImageMessage } from "../image-gen";
 import { InterruptedNotice } from "../interrupted-notice";
 import { MessageBubble } from "../message-bubble";
@@ -73,6 +74,9 @@ export const MessageItem = memo(function MessageItem({
       : () => void appStore.openAgentSession(sender, message.chatId);
   // Exact send time, revealed on hover by every kind except the transient ack.
   const timeLabel = formatMessageTime(message.createdAt, locale);
+  // "Read this message": same slot and gating style as Copy as Markdown.
+  const speakMessageId =
+    speechSource(message, readonly) !== null ? message.id : null;
 
   switch (message.kind) {
     case "ask":
@@ -85,6 +89,7 @@ export const MessageItem = memo(function MessageItem({
           onAvatarClick={openSession}
           resolveMention={mentions.resolveMention}
           timeLabel={timeLabel}
+          speakMessageId={speakMessageId}
         />
       );
     case "answer":
@@ -177,6 +182,7 @@ export const MessageItem = memo(function MessageItem({
           // Copy-as-Markdown: prose in the interactive (root) chat, either
           // side of the conversation — see `chat/copy-markdown.ts`.
           copyMarkdown={markdownCopySource(message, readonly)}
+          speakMessageId={speakMessageId}
           avatar={
             <EmployeeAvatar
               employeeId={message.senderEmployeeId}

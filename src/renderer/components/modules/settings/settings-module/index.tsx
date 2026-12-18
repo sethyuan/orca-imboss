@@ -15,6 +15,7 @@ import { SettingsPrompts } from "../settings-prompts";
 import { SettingsProviders } from "../settings-providers";
 import { SettingsSkills } from "../settings-skills";
 import { SettingsTheme } from "../settings-theme";
+import { SettingsVoice } from "../settings-voice";
 
 const SECTIONS: Array<{
   id: SettingsSection;
@@ -32,6 +33,11 @@ const SECTIONS: Array<{
     descKey: "Folders and tags applied to a new conversation",
   },
   { id: "theme", labelKey: "Theme", descKey: "Accent color and theme mode" },
+  {
+    id: "voice",
+    labelKey: "Voice",
+    descKey: "Give assistant a voice",
+  },
   {
     id: "providers",
     labelKey: "Model Providers",
@@ -86,7 +92,9 @@ export function SettingsModule(): React.JSX.Element {
   );
 
   const detail =
-    settingsSection === "projects" ? (
+    settingsSection === "voice" ? (
+      <SettingsVoice />
+    ) : settingsSection === "projects" ? (
       <SettingsProjects />
     ) : settingsSection === "theme" ? (
       <SettingsTheme />

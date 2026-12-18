@@ -61,6 +61,8 @@ export interface AskCardProps {
   resolveMention?: (id: number) => string | null;
   /** Exact send time, revealed on hover at the card's bottom-right corner. */
   timeLabel?: string | null;
+  /** Row id when the card offers "Read this message" (see `chat/speech-source.ts`). */
+  speakMessageId?: number | null;
 }
 
 interface AskQuestion {
@@ -94,6 +96,7 @@ export function AskCard({
   onAvatarClick,
   resolveMention,
   timeLabel,
+  speakMessageId,
 }: AskCardProps): React.JSX.Element {
   const self = message.senderEmployeeId === null;
   // Memoised so the question set keeps its identity across re-renders (the
@@ -659,7 +662,7 @@ export function AskCard({
         {!readonly && error !== null && (
           <div className="imb-ask-error">{error}</div>
         )}
-        <MessageTime label={timeLabel} />
+        <MessageTime label={timeLabel} speakMessageId={speakMessageId} />
       </div>
     </div>
   );

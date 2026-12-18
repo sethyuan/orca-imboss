@@ -1,6 +1,9 @@
+import { t } from "@shared/l10n";
 import { useEffect, useState } from "react";
 import { cls } from "reactutils";
-import { IS_MAC } from "../../app-store";
+import { IS_MAC, useApp } from "../../app-store";
+import { stopTts } from "../../tts-player";
+import { IconHalt } from "../icons";
 import { ThemeModeSwitch } from "./theme-mode-switch";
 import "./index.css";
 
@@ -41,6 +44,7 @@ export function TitleBar(): React.JSX.Element {
 
   return (
     <header className="imb-titlebar imb-chrome imb-chrome-top">
+      <TtsStopButton />
       <ThemeModeSwitch />
       {!IS_MAC && (
         <div className="imb-winbtns">
@@ -100,6 +104,32 @@ export function TitleBar(): React.JSX.Element {
         </div>
       )}
     </header>
+  );
+}
+
+/**
+ * Transient "Stop speaking" control: present only while read-aloud is playing,
+ * so it is reachable from any module (reading is an app-level state).
+ */
+function TtsStopButton(): React.JSX.Element | null {
+  const { tts } = useApp();
+  if (!tts.speaking) return null;
+  const title = tts.chatTitle ?? "";
+  const label =
+    title.length > 0
+      ? t("Stop speaking · reading “${title}”", { title })
+      : t("Stop speaking");
+  return (
+    <button
+      type="button"
+      className="imb-titlebar-tts"
+      aria-label={label}
+      title={label}
+      onClick={() => stopTts()}
+    >
+      <IconHalt className="imb-icon imb-2xs" />
+      <span>{t("Stop speaking")}</span>
+    </button>
   );
 }
 

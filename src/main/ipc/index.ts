@@ -22,6 +22,7 @@ import { registerSkillHandlers } from "./skill";
 import { registerSpendHandlers } from "./spend";
 import { registerTagHandlers } from "./tag";
 import { registerThemeHandlers } from "./theme";
+import { registerTtsHandlers } from "./tts";
 import { registerWorkdirHandlers } from "./workdir";
 import { registerWorkStatusHandlers } from "./work_status";
 
@@ -42,6 +43,7 @@ export function registerRemoteHandlers(bind: Binder): void {
   registerSettingsHandlers(bind);
   registerWorkdirHandlers(bind);
   registerThemeHandlers(bind);
+  registerTtsHandlers(bind);
   registerNetworkHandlers(bind);
   registerChatHandlers(bind);
   registerWorkStatusHandlers(bind);

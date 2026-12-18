@@ -2,6 +2,9 @@
   "extends": "@electron-toolkit/tsconfig/tsconfig.node.json",
   "include": ["playwright.config.ts", "tests/**/*"],
   "compilerOptions": {
-    "composite": true
+    "composite": true,
+    "paths": {
+      "@shared/*": ["./src/shared/*"]
+    }
   }
 }

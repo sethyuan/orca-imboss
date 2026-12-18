@@ -121,6 +121,14 @@ export function getIntegrationsPath(): string {
 }
 
 /**
+ * Path of the read-aloud credential file (`tts.json`). Keep 0600 — it holds
+ * the TTS API key; `agent/auth.json` belongs to the Pi SDK and is not touched.
+ */
+export function getTtsCredentialPath(): string {
+  return join(getDataRoot(), "tts.json");
+}
+
+/**
  * Path of the local HTTP API server's config (`api-server.json`, 0600). Kept out
  * of the `settings` table on purpose: a database export (`pnpm db:export`) would
  * carry the bearer token out with it.

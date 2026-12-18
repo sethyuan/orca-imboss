@@ -27,6 +27,11 @@ export const SettingKeys = {
   OldChatRetention: "app.oldChatRetention",
   /** Outbound HTTP(S) proxy URL for model/provider traffic (empty = direct). */
   HttpProxy: "network.httpProxy",
+  /**
+   * Read-aloud configuration, stored as JSON (`TtsConfig` in
+   * `shared/types/tts.ts`). The API key lives in `tts.json`, never here.
+   */
+  TtsConfig: "app.tts.config",
   ThemeMode: "ui.theme.mode",
   ThemeColor: "ui.theme.color",
   Module: "ui.module",

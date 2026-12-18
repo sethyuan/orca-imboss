@@ -1,0 +1,255 @@
+import type {
+  TtsCancelledEvent,
+  TtsChunkEvent,
+  TtsConfig,
+  TtsErrorEvent,
+  TtsFinishedEvent,
+  TtsStartedEvent,
+  TtsState,
+} from "@shared/types";
+import { appStore } from "./app-store";
+
+/**
+ * Read-aloud playback (renderer side).
+ *
+ * The main process synthesises sentence by sentence and pushes `tts:chunk`
+ * events; this player owns the audio queue, the playback rate (the only place
+ * "speaking rate" is applied — it is never sent to the server) and the global
+ * `appStore.tts` state the title bar and message meta row render from.
+ */
+
+interface QueuedAudio {
+  url: string;
+}
+
+const ERROR_NOTICE_MS = 5000;
+
+let queue: QueuedAudio[] = [];
+let audio: HTMLAudioElement | null = null;
+let currentUtterance: string | null = null;
+/** The main process has sent every chunk for the current utterance. */
+let streamFinished = false;
+let errorTimer: ReturnType<typeof setTimeout> | null = null;
+let initialized = false;
+/** Speech-relevant settings last announced by main; a change silences playback. */
+let lastSpeechSettings: string | null = null;
+
+export function initTtsPlayer(): void {
+  if (initialized) return;
+  initialized = true;
+  void imb.tts
+    .getState()
+    .then(applyState)
+    .catch(() => {
+      // A failed initial read only leaves the default rate in place.
+    });
+  imb.tts.onStarted(handleStarted);
+  imb.tts.onChunk(handleChunk);
+  imb.tts.onError(handleError);
+  imb.tts.onCancelled(handleCancelled);
+  imb.tts.onFinished(handleFinished);
+  imb.tts.onStateChanged(applyState);
+}
+
+/** Stop playback locally and cancel whatever main is still synthesising. */
+export function stopTts(): void {
+  stopLocal();
+  clearSpeaking();
+  void imb.tts.stop().catch(() => {});
+}
+
+export async function speakMessage(messageId: number): Promise<void> {
+  try {
+    const result = await imb.tts.speakMessage(messageId);
+    if (!result.ok) {
+      showError(result.error ?? "Could not read this message aloud.");
+    }
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function previewTts(): Promise<void> {
+  try {
+    const result = await imb.tts.preview();
+    if (!result.ok) showError(result.error ?? "Preview failed.");
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** The meta-row button: stop when this very message is being read, else read it. */
+export function toggleSpeakMessage(messageId: number): void {
+  const tts = appStore.tts;
+  if (tts.speaking && tts.messageId === messageId && tts.source === "manual") {
+    stopTts();
+    return;
+  }
+  void speakMessage(messageId);
+}
+
+export function clearTtsError(): void {
+  if (errorTimer !== null) {
+    clearTimeout(errorTimer);
+    errorTimer = null;
+  }
+  appStore.tts.error = null;
+}
+
+/**
+ * Any change to a speech setting (or the key, which also broadcasts state)
+ * must silence what is playing right now — even when main already finished
+ * synthesising and sent no cancel event for that path. A `tts:stateChanged`
+ * that leaves these fields untouched (last error cleared, catalog refreshed,
+ * auth recovered) leaves the reading alone.
+ */
+function applyState(state: TtsState): void {
+  const next = speechSettingsKey(state.config);
+  if (lastSpeechSettings !== null && lastSpeechSettings !== next) {
+    stopLocal();
+    clearSpeaking();
+  }
+  lastSpeechSettings = next;
+  const canRead = state.reason !== "incomplete";
+  if (appStore.tts.canRead !== canRead) {
+    appStore.tts.canRead = canRead;
+  }
+  if (appStore.tts.rate !== state.config.rate) {
+    appStore.tts.rate = state.config.rate;
+  }
+}
+
+function speechSettingsKey(config: TtsConfig): string {
+  // Deliberately excludes `format`: it has no settings control and is written
+  // automatically by the mp3→wav fallback, whose state broadcast arrives while
+  // the renderer is still playing the very utterance that discovered it —
+  // treating that as a user change would cut that message short.
+  return JSON.stringify([
+    config.enabled,
+    config.baseUrl,
+    config.model,
+    config.voice,
+    config.rate,
+    config.kinds,
+    config.maxChars,
+  ]);
+}
+
+function handleStarted(event: TtsStartedEvent): void {
+  stopLocal();
+  currentUtterance = event.utteranceId;
+  streamFinished = false;
+  appStore.tts.speaking = true;
+  appStore.tts.utteranceId = event.utteranceId;
+  appStore.tts.messageId = event.messageId;
+  appStore.tts.chatId = event.chatId;
+  appStore.tts.chatTitle = event.chatTitle;
+  appStore.tts.source = event.source;
+}
+
+function handleChunk(event: TtsChunkEvent): void {
+  if (event.utteranceId !== currentUtterance) return;
+  if (event.base64.length === 0) return;
+  const mime = event.mime.startsWith("audio/") ? event.mime : "audio/mpeg";
+  // A `data:` URL, not a blob URL: Electron rejects `blob:file:///…` media
+  // ("Media load rejected by URL safety check") on a file:// page, and the CSP
+  // allows `data:` media explicitly (see `index.html`).
+  queue.push({ url: `data:${mime};base64,${event.base64}` });
+  if (audio === null) playNext();
+}
+
+/**
+ * Main cancelled the utterance (stop, a newer utterance, or a speech setting /
+ * key change). Chunks already queued in this renderer must stop right away —
+ * otherwise a settings change would be heard half-way through the old voice.
+ */
+function handleCancelled(event: TtsCancelledEvent): void {
+  if (event.utteranceId !== currentUtterance) return;
+  stopLocal();
+  clearSpeaking();
+}
+
+function handleError(event: TtsErrorEvent): void {
+  if (event.utteranceId !== null && event.utteranceId !== currentUtterance) {
+    return;
+  }
+  stopLocal();
+  clearSpeaking();
+  showError(event.message);
+}
+
+/**
+ * Main sent the last chunk. The utterance ends only once the queue has drained
+ * as well — between chunks the queue is legitimately empty while a slow next
+ * sentence is still being synthesised, and that gap must not read as "done"
+ * (it would drop every later chunk).
+ */
+function handleFinished(event: TtsFinishedEvent): void {
+  if (event.utteranceId !== currentUtterance) return;
+  streamFinished = true;
+  if (audio === null && queue.length === 0) finishUtterance();
+}
+
+function finishUtterance(): void {
+  currentUtterance = null;
+  streamFinished = false;
+  clearSpeaking();
+}
+
+function playNext(): void {
+  const next = queue.shift();
+  if (next === undefined) {
+    audio = null;
+    if (streamFinished) finishUtterance();
+    return;
+  }
+  const element = new Audio(next.url);
+  const media = element as HTMLAudioElement & { preservesPitch?: boolean };
+  media.playbackRate = appStore.tts.rate;
+  media.preservesPitch = true;
+  const done = (): void => {
+    element.onended = null;
+    element.onerror = null;
+    if (audio === element) audio = null;
+    playNext();
+  };
+  element.onended = done;
+  element.onerror = done;
+  audio = element;
+  void element.play().catch(() => {
+    // No audio device (or autoplay refused): skip this chunk silently — a
+    // playback problem must never break the chat UI.
+    done();
+  });
+}
+
+function stopLocal(): void {
+  if (audio !== null) {
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
+    audio = null;
+  }
+  queue = [];
+  currentUtterance = null;
+  streamFinished = false;
+}
+
+function clearSpeaking(): void {
+  const tts = appStore.tts;
+  tts.speaking = false;
+  tts.utteranceId = null;
+  tts.messageId = null;
+  tts.chatId = null;
+  tts.chatTitle = null;
+  tts.source = null;
+}
+
+function showError(message: string): void {
+  appStore.tts.error = message;
+  if (errorTimer !== null) clearTimeout(errorTimer);
+  errorTimer = setTimeout(() => {
+    errorTimer = null;
+    appStore.tts.error = null;
+  }, ERROR_NOTICE_MS);
+}

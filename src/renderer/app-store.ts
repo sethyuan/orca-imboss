@@ -33,6 +33,8 @@ import {
 import { type PendingComment } from "./comment-draft";
 import { updateLocale } from "./locale";
 import { playNotificationSound } from "./sound";
+import { initTtsPlayer, stopTts } from "./tts-player";
+import type { TtsUtteranceSource } from "@shared/types";
 import { updateThemeState } from "./theme";
 
 export type AppModule =
@@ -156,6 +158,7 @@ function cronJobChatIdOf(jobId: string): number | null {
 /** Sections of the Settings module. Lifted here so main can deep-link to one. */
 export type SettingsSection =
   | "general"
+  | "voice"
   | "projects"
   | "theme"
   | "providers"
@@ -279,6 +282,29 @@ export const appStore = proxy({
    * Always 0 in local mode — there is no gap to recover from.
    */
   resyncEpoch: 0,
+
+  /**
+   * Read-aloud playback state, owned by `tts-player.ts`: the title bar's stop
+   * button and the message meta-row "Read this message" toggle render from it.
+   * `rate` mirrors the stored speaking rate (applied at playback, never sent
+   * to the server).
+   */
+  tts: {
+    /**
+     * The configuration can synthesise (baseUrl + model + usable voice), so the
+     * message meta row offers "Read this message" — independent of the
+     * "read aloud automatically" switch.
+     */
+    canRead: false,
+    speaking: false,
+    utteranceId: null as string | null,
+    messageId: null as number | null,
+    chatId: null as number | null,
+    chatTitle: null as string | null,
+    source: null as TtsUtteranceSource | null,
+    rate: 1.0,
+    error: null as string | null,
+  },
 
   // Pending chat to select when the chat module is mounted (set by an OS
   // notification click). Cleared once consumed.
@@ -1681,6 +1707,10 @@ export async function initAppStore(): Promise<void> {
       ) {
         playNotificationSound();
       }
+      // The boss spoke: whatever was being read aloud is no longer wanted.
+      if (deleted !== true && senderEmployeeId === null && kind === "text") {
+        stopTts();
+      }
     },
   );
   // Title-only updates (auto title generation lands asynchronously, after the
@@ -1752,6 +1782,7 @@ export async function initAppStore(): Promise<void> {
   imb.settings.onFocusSection((section) => {
     if (
       section === "general" ||
+      section === "voice" ||
       section === "theme" ||
       section === "integrations" ||
       section === "network" ||
@@ -1760,6 +1791,9 @@ export async function initAppStore(): Promise<void> {
       void appStore.openSettings(section);
     }
   });
+
+  // Read-aloud playback: chunk queue, speaking state and the playback rate.
+  initTtsPlayer();
 }
 
 /**
