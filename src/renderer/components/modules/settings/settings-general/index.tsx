@@ -302,14 +302,14 @@ export function SettingsGeneral(): React.JSX.Element {
         </Field>
 
         <Field
-          label={t("Auto-accumulate skills")}
+          label={t("Experience")}
           hint={t(
-            'When on, employees and the assistant distill reusable skills (names starting with "a-") from finished tasks and keep them up to date. Turn it off to stop that automatic accumulation; existing accumulated skills keep working.',
+            'When on, employees and the assistant distill reusable experience from finished tasks into skills (names starting with "a-") and keep them up to date. Turn it off to stop that automatic accumulation; existing experience skills keep working.',
           )}
         >
           <Toggle
             checked={autoSkill}
-            label={t("Auto-accumulate skills")}
+            label={t("Experience")}
             onChange={changeAutoSkill}
           />
         </Field>

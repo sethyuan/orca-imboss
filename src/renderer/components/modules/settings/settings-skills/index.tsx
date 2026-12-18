@@ -276,7 +276,7 @@ export function SettingsSkills(): React.JSX.Element {
             sub={skill.description ?? "—"}
             badge={
               isAutoSkillName(skill.name) ? (
-                <span className="imb-badge">{t("Auto-accumulated")}</span>
+                <span className="imb-badge">{t("Experience")}</span>
               ) : undefined
             }
             onContextMenu={(e) => {

@@ -743,7 +743,7 @@ function ToolBlock({
           {summary}
         </span>
       )}
-      <span className="imb-session-tool-status">
+      <span className="imb-session-tool-sr">
         {status === "running"
           ? t("Running")
           : status === "error"

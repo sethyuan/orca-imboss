@@ -12,7 +12,7 @@ export interface MultiSelectOption {
   description?: string | null;
   /**
    * Short pill rendered after the label in the option row (the employee skill
-   * set marks auto-accumulated skills with "Auto-accumulated"). Omitted elsewhere.
+   * set marks auto-accumulated skills with the "Experience" badge). Omitted elsewhere.
    */
   badge?: string | null;
 }

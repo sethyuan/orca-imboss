@@ -54,7 +54,7 @@ function toSkillOptions(
     value: skill.name,
     label: skill.name,
     description: skill.description,
-    badge: isAutoSkillName(skill.name) ? t("Auto-accumulated") : undefined,
+    badge: isAutoSkillName(skill.name) ? t("Experience") : undefined,
   }));
 }
 
