@@ -889,46 +889,75 @@ function createChatTool(
 const MAX_NOTIFY_IDS = 64;
 
 /**
- * Guard the raw `notify` argument before the SDK coerces it.
+ * Validate and normalize the raw `notify` argument before the SDK coerces it.
  *
- * Tool arguments are run through `Value.Convert` before they are validated,
+ * Tool arguments are run through pi-schema coercion before they are validated,
  * and its conversions are lossy for this field: `""` becomes `[0]`,
- * `[1, null]` becomes `[1, 0]` and `"null"` becomes `null`. A coerced `0`
+ * `[1, null]` becomes `[1, 0]` and `true` becomes `[1]`. A coerced `0`
  * silently wakes the assistant (id 0) — a notification nobody asked for — so a
- * malformed `notify` must fail loudly instead. This never repairs the value nor
- * fills a missing one: an absent `notify` is left to the schema's `required`.
+ * malformed `notify` must fail loudly instead.
  *
+ * Plain digit strings are not malformed: some models (e.g. minimax-m4) emit
+ * quoted ids (`["0"]`, `"0"`) that pi-schema would coerce correctly. Those
+ * are normalized to integers here — a single id also accepts a scalar — so such
+ * a call succeeds instead of retrying forever. A missing `notify` is left to
+ * the schema's `required`.
+ *
+ * Returns the repaired arguments (the same object when nothing changed).
  * Throws a message the model can act on; the SDK turns it into an error tool
  * result (see `prepareToolCall`), so the next call can be corrected.
  */
-function assertRawNotify(rawArgs: unknown): void {
-  if (typeof rawArgs !== "object" || rawArgs === null) return;
+function normalizeRawNotify(rawArgs: unknown): unknown {
+  if (typeof rawArgs !== "object" || rawArgs === null) return rawArgs;
   const args = rawArgs as Record<string, unknown>;
   // `hasOwnProperty` (not `in`): only an explicitly passed key is inspected.
-  if (!Object.prototype.hasOwnProperty.call(args, "notify")) return;
+  if (!Object.prototype.hasOwnProperty.call(args, "notify")) return rawArgs;
   const notify = args.notify;
   // `null` is the documented "wake nobody" value; `[]` means the same thing and
   // is deliberately accepted rather than rejected as a shape error.
-  if (notify === null) return;
+  if (notify === null) return rawArgs;
+
+  const asId = (value: unknown): number | null => {
+    if (typeof value === "number") {
+      return Number.isSafeInteger(value) && value >= 0 ? value : null;
+    }
+    if (typeof value !== "string") return null;
+    const text = value.trim();
+    if (!/^\d+$/.test(text)) return null;
+    const id = Number(text);
+    return Number.isSafeInteger(id) ? id : null;
+  };
+
   if (!Array.isArray(notify)) {
-    throw new Error(
-      "Invalid `notify`: pass an array of employee ids, or `null` when nobody should be woken " +
-        "(e.g. a message for the boss).",
-    );
+    // Matching pi-schema's scalar-to-array coercion, but only for values that
+    // are unambiguously one id (so `""`, `true` and `1.5` stay rejected).
+    const id = asId(notify);
+    if (id === null) {
+      throw new Error(
+        "Invalid `notify`: pass an array of employee ids, or `null` when nobody should be woken " +
+          "(e.g. a message for the boss).",
+      );
+    }
+    return { ...args, notify: [id] };
   }
   if (notify.length > MAX_NOTIFY_IDS) {
     throw new Error(
       `Invalid \`notify\`: at most ${MAX_NOTIFY_IDS} ids are allowed.`,
     );
   }
-  for (const id of notify) {
-    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 0) {
+  let changed = false;
+  const ids = notify.map((value) => {
+    const id = asId(value);
+    if (id === null) {
       throw new Error(
-        `Invalid \`notify\` entry ${JSON.stringify(id)}: ids must be non-negative integers. ` +
+        `Invalid \`notify\` entry ${JSON.stringify(value)}: ids must be non-negative integers. ` +
           "Pass `null` when nobody should be woken.",
       );
     }
-  }
+    if (id !== value) changed = true;
+    return id;
+  });
+  return changed ? { ...args, notify: ids } : rawArgs;
 }
 
 /**
@@ -1085,11 +1114,22 @@ function sendMessageTool(env: AgentEnvironment): AnyPiTool {
     }),
     // Reject a malformed raw `notify` before the SDK's coercion can turn it
     // into a bogus id, and a malformed `alert` before it becomes junk text;
-    // validation then runs on the untouched arguments.
+    // quoted ids that the SDK would coerce correctly are repaired instead of
+    // rejected, and validation then runs on the repaired arguments.
     prepareArguments: (args) => {
-      assertRawNotify(args);
+      const repaired = normalizeRawNotify(args);
+      if (repaired !== args) {
+        const raw =
+          typeof args === "object" && args !== null
+            ? (args as Record<string, unknown>).notify
+            : undefined;
+        console.warn(
+          "[builtin-tools] normalized raw `notify` before validation:",
+          JSON.stringify(raw),
+        );
+      }
       assertRawAlert(args);
-      return args;
+      return repaired;
     },
     execute: async (_toolCallId, params) => {
       const input = params as {

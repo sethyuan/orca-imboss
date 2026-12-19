@@ -1125,6 +1125,9 @@ async function main(): Promise<void> {
     // Auto-accumulated skills: the `a-` prefix predicate, the enable/disable
     // setting and the role-specific prompt block it gates.
     runAutoSkillChecks();
+    // `imb_send_message.notify`: quoted ids from weaker models normalize to
+    // integers while the lossy coercions stay rejected.
+    runNotifyNormalizationChecks();
 
     // Automatic Pi codemode decision for MCP servers: stats cache, exposure
     // threshold, observer extension (stats, cleanup, activation, imb_* guard),
@@ -3087,6 +3090,103 @@ async function runDirectAskChecks(): Promise<void> {
       !isAnswerPrompt("Ship it? → Yes") &&
       !isAnswerPrompt(""),
   );
+}
+
+/**
+ * `imb_send_message`'s raw `notify` normalization.
+ *
+ * Some models (minimax-m4) emit quoted ids (`["0"]`, `"0"`) that pi-schema
+ * would coerce correctly, but the raw guard runs before that coercion; those
+ * plain digit strings are normalized to integers while the dangerous coercions
+ * (`""` → `[0]`, `[1, null]` → `[1, 0]`, `true` → `[1]`) stay rejected.
+ * Asserts on the real tool's `prepareArguments`; the full SDK validation chain
+ * on the repaired arguments is covered by the probe recorded in
+ * `.pi/facts/imb-send-message-notify-coercion-failure.md`.
+ */
+function runNotifyNormalizationChecks(): void {
+  const tools = createTeamToolDefinitions({
+    env: { rootDir: tmpdir() },
+    employeeId: 2,
+    chatId: 1,
+  });
+  const send = tools.find((tool) => tool.name === "imb_send_message");
+  const prepare = send?.prepareArguments as
+    ((args: unknown) => Record<string, unknown>) | undefined;
+  if (!prepare) throw new Error("imb_send_message lacks prepareArguments");
+
+  const base = {
+    senderEmployeeId: 2,
+    chatId: 726,
+    kind: "report",
+    content: "x",
+  };
+  const normalized = (notify: unknown): unknown =>
+    prepare({ ...base, notify }).notify;
+  const rejected = (notify: unknown): boolean =>
+    throws(() => prepare({ ...base, notify }));
+
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...parts: unknown[]) => {
+    warnings.push(parts.map(String).join(" "));
+  };
+  try {
+    const accepted: Array<[string, unknown, unknown]> = [
+      ["quoted single id", ["0"], [0]],
+      ["quoted id with spaces", [" 0"], [0]],
+      ["quoted id list", ["0", "2"], [0, 2]],
+      ["mixed quoted and numeric ids", ["0", 2], [0, 2]],
+      ["scalar quoted id", "0", [0]],
+      ["scalar numeric id", 0, [0]],
+      ["integer ids", [0, 2], [0, 2]],
+      ["empty list", [], []],
+      ["null", null, null],
+    ];
+    for (const [label, notify, expected] of accepted) {
+      const got = normalized(notify);
+      check(
+        `notify ${label} normalizes to ${JSON.stringify(expected)}`,
+        JSON.stringify(got) === JSON.stringify(expected),
+        JSON.stringify(got),
+      );
+    }
+    const untouched = prepare({ ...base, notify: ["0"] });
+    check(
+      "normalizing keeps the other arguments untouched",
+      untouched.senderEmployeeId === 2 &&
+        untouched.chatId === 726 &&
+        untouched.content === "x",
+    );
+
+    const rejecting: Array<[string, unknown]> = [
+      ["empty string", ""],
+      ["blank list entry", [""]],
+      ["null entry", [null]],
+      ["fractional number", 1.5],
+      ["fractional list entry", [1.5]],
+      ["negative id", -1],
+      ["boolean", true],
+      ["object", {}],
+      ["non-digit string", ["x"]],
+      ["null-string entry", ["null"]],
+      ["more than 64 ids", Array.from({ length: 65 }, (_, i) => i)],
+    ];
+    for (const [label, notify] of rejecting) {
+      check(`notify ${label} is rejected`, rejected(notify));
+    }
+    check(
+      "a missing notify is left to the required schema",
+      JSON.stringify(prepare({ ...base })) === JSON.stringify(base),
+    );
+    check(
+      "each repaired call logs one warning",
+      warnings.length === 7 &&
+        warnings.every((line) => line.includes("notify")),
+      `${warnings.length}: ${warnings.join(" | ")}`,
+    );
+  } finally {
+    console.warn = originalWarn;
+  }
 }
 
 /**
