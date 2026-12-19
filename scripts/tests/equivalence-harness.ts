@@ -31,6 +31,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -181,7 +182,20 @@ import {
   ROOM_LINGER_MS,
 } from "../../src/shared/constants/work-status";
 import { TASK_PROGRESS_REMINDER_INTERVAL_MS } from "../../src/shared/constants/task-progress-reminder";
-import { MAX_TOOL_ATTACHMENTS } from "../../src/shared/constants/attachments";
+import {
+  MAX_READER_PDF_BYTES,
+  MAX_READER_TEXT_BYTES,
+  MAX_TOOL_ATTACHMENTS,
+} from "../../src/shared/constants/attachments";
+import {
+  parseReaderRequest,
+  readAttachmentDocument,
+  resolveReaderResource,
+} from "../../src/main/attachment-reader";
+import {
+  readerKindForAttachment,
+  readerKindForPath,
+} from "../../src/shared/attachment-reader";
 import type {
   MessageAttachment,
   MessageStep,
@@ -1081,6 +1095,246 @@ async function runCodemodeAutoChecks(): Promise<void> {
   }
 }
 
+/**
+ * The attachment reader's main-side half: which extensions count as documents,
+ * what `readAttachmentDocument` returns for each kind and failure, how the
+ * `imb-reader:` view serves HTML + sibling resources inside one directory,
+ * and the real channels the renderer calls (pushed into `READ_CASES` so the
+ * in-process and gRPC transports are compared on them too).
+ */
+function runAttachmentReaderChecks(dataRoot: string): void {
+  check(
+    "reader classifies md / html / pdf / txt by extension",
+    readerKindForAttachment("a.md") === "markdown" &&
+      readerKindForAttachment("README.MARKDOWN") === "markdown" &&
+      readerKindForAttachment("page.HTML") === "html" &&
+      readerKindForAttachment("page.htm") === "html" &&
+      readerKindForAttachment("paper.pdf") === "pdf" &&
+      readerKindForAttachment("notes.txt") === "text" &&
+      readerKindForAttachment("archive.md.bak") === null &&
+      readerKindForAttachment("photo.png") === null &&
+      readerKindForPath("/x/doc.MD") === "markdown",
+  );
+
+  const root = join(dataRoot, "harness-reader");
+  const site = join(root, "site");
+  mkdirSync(site, { recursive: true });
+  const md = join(root, "doc.md");
+  writeFileSync(md, "# Title\n\nbody\n");
+  const txt = join(root, "notes.txt");
+  writeFileSync(txt, "alpha\tbeta\n\n gamma\n");
+  const pdf = join(root, "doc.pdf");
+  writeFileSync(pdf, "%PDF-1.4\n%harness\n");
+  const other = join(root, "data.json");
+  writeFileSync(other, "{}\n");
+  const bigText = join(root, "big.txt");
+  writeFileSync(bigText, Buffer.alloc(MAX_READER_TEXT_BYTES + 1, 0x61));
+  const bigPdf = join(root, "big.pdf");
+  writeFileSync(bigPdf, Buffer.alloc(MAX_READER_PDF_BYTES + 1, 0x20));
+  const html = join(site, "index.html");
+  writeFileSync(
+    html,
+    "<!doctype html><html><head><title>Site</title></head><body><h1>Hi</h1></body></html>",
+  );
+  writeFileSync(join(site, "style.css"), "h1{color:red}");
+  writeFileSync(join(root, "outside.txt"), "secret");
+  let linked = true;
+  let linkMd = "";
+  try {
+    symlinkSync(md, join(root, "link.md"));
+    linkMd = join(root, "link.md");
+    symlinkSync(join(root, "outside.txt"), join(site, "escape.txt"));
+  } catch {
+    linked = false;
+  }
+
+  const mdResult = readAttachmentDocument(md);
+  check(
+    "a markdown document reads back as UTF-8 text",
+    mdResult.status === "ok" &&
+      mdResult.kind === "markdown" &&
+      mdResult.text === "# Title\n\nbody\n",
+    JSON.stringify(mdResult),
+  );
+  const txtResult = readAttachmentDocument(txt);
+  check(
+    "a .txt document reads back as text without mangling indentation",
+    txtResult.status === "ok" &&
+      txtResult.kind === "text" &&
+      txtResult.text === "alpha\tbeta\n\n gamma\n",
+  );
+  const pdfResult = readAttachmentDocument(pdf);
+  check(
+    "a PDF reads back as base64 bytes",
+    pdfResult.status === "ok" &&
+      pdfResult.kind === "pdf" &&
+      Buffer.from(pdfResult.base64, "base64").toString("utf8") ===
+        "%PDF-1.4\n%harness\n",
+    JSON.stringify(pdfResult).slice(0, 120),
+  );
+  const otherResult = readAttachmentDocument(other);
+  check(
+    "a non-document extension is refused as not-a-document",
+    otherResult.status === "unavailable" &&
+      otherResult.reason === "not-a-document",
+  );
+  const missingResult = readAttachmentDocument(join(root, "gone.md"));
+  check(
+    "a missing document reports missing",
+    missingResult.status === "unavailable" &&
+      missingResult.reason === "missing",
+  );
+  const bigTextResult = readAttachmentDocument(bigText);
+  check(
+    "text documents over the 1 MiB cap are refused as too-large",
+    bigTextResult.status === "unavailable" &&
+      bigTextResult.reason === "too-large",
+  );
+  const bigPdfResult = readAttachmentDocument(bigPdf);
+  check(
+    "PDFs over the 10 MiB cap are refused as too-large",
+    bigPdfResult.status === "unavailable" &&
+      bigPdfResult.reason === "too-large",
+  );
+  if (linked) {
+    const linkResult = readAttachmentDocument(linkMd);
+    check(
+      "a symlinked document path is refused (lstat must see a regular file)",
+      linkResult.status === "unavailable" && linkResult.reason === "unreadable",
+      JSON.stringify(linkResult),
+    );
+  }
+
+  const htmlResult = readAttachmentDocument(html);
+  const view = parseReaderRequest(
+    htmlResult.status === "ok" && htmlResult.kind === "html"
+      ? htmlResult.url
+      : "",
+  );
+  check(
+    "an HTML document returns an imb-reader view URL (token only, no path)",
+    htmlResult.status === "ok" &&
+      htmlResult.kind === "html" &&
+      htmlResult.url.startsWith("imb-reader://") &&
+      !htmlResult.url.includes("harness-reader"),
+    JSON.stringify(htmlResult),
+  );
+  check("the view URL parses back to a token", view !== null);
+  const token = view?.token ?? "";
+  const entry = resolveReaderResource(token, "");
+  const entryHtml =
+    entry.status === "ok"
+      ? Buffer.from(entry.base64, "base64").toString("utf8")
+      : "";
+  check(
+    "the HTML entry is served with a CSP and the external-link bridge injected",
+    entry.status === "ok" &&
+      entry.contentType.startsWith("text/html") &&
+      entry.csp !== undefined &&
+      entry.csp.includes("script-src") &&
+      entryHtml.includes("window.open") &&
+      entryHtml.includes("<h1>Hi</h1>"),
+    entry.status === "ok" ? entry.contentType : entry.status,
+  );
+  const css = resolveReaderResource(token, "/style.css");
+  check(
+    "a sibling resource resolves inside the document folder with its MIME",
+    css.status === "ok" &&
+      css.contentType === "text/css; charset=utf-8" &&
+      Buffer.from(css.base64, "base64").toString("utf8") === "h1{color:red}",
+  );
+  check(
+    "a relative climb out of the folder is refused",
+    resolveReaderResource(token, "/../outside.txt").status === "forbidden" &&
+      resolveReaderResource(token, "/nested/../../outside.txt").status ===
+        "forbidden",
+  );
+  check(
+    "a backslash path is refused",
+    resolveReaderResource(token, "/sub\\style.css").status === "forbidden",
+  );
+  if (linked) {
+    check(
+      "a symlink inside the folder cannot escape it",
+      resolveReaderResource(token, "/escape.txt").status === "forbidden",
+    );
+  }
+  check(
+    "an unknown token is missing and a missing sibling is missing",
+    resolveReaderResource("no-such-token", "/").status === "missing" &&
+      resolveReaderResource(token, "/nope.css").status === "missing",
+  );
+
+  // The real channels the renderer calls, exercised through the transport
+  // comparison as well (HTML is excluded there: each call mints a fresh random
+  // token, so its URL legitimately differs between the two invocations).
+  const chat = createChat("Harness attachment reader", [0]);
+  const attached = appendMessage(chat.id, null, "reader docs", {
+    attachments: [
+      {
+        name: "doc.md",
+        size: statSync(md).size,
+        type: "text/markdown",
+        path: md,
+      },
+      {
+        name: "notes.txt",
+        size: statSync(txt).size,
+        type: "text/plain",
+        path: txt,
+      },
+      {
+        name: "doc.pdf",
+        size: statSync(pdf).size,
+        type: "application/pdf",
+        path: pdf,
+      },
+      {
+        name: "index.html",
+        size: statSync(html).size,
+        type: "text/html",
+        path: html,
+      },
+      {
+        name: "gone.md",
+        size: 7,
+        type: "text/markdown",
+        path: join(root, "gone.md"),
+      },
+      { name: "folder", size: 0, type: "folder", path: site, kind: "folder" },
+    ],
+  });
+  READ_CASES.push({
+    channel: "messages:attachmentDocument",
+    args: [attached.id, 0],
+  });
+  READ_CASES.push({
+    channel: "messages:attachmentDocument",
+    args: [attached.id, 1],
+  });
+  READ_CASES.push({
+    channel: "messages:attachmentDocument",
+    args: [attached.id, 2],
+  });
+  READ_CASES.push({
+    channel: "messages:attachmentDocument",
+    args: [attached.id, 4],
+  });
+  READ_CASES.push({
+    channel: "messages:attachmentDocument",
+    args: [attached.id, 5],
+  });
+  READ_CASES.push({
+    channel: "files:readerResource",
+    args: [token, "/style.css"],
+  });
+
+  const draftFile = join(root, "draft.md");
+  writeFileSync(draftFile, "draft body\n");
+  READ_CASES.push({ channel: "files:readDraftDocument", args: [draftFile] });
+  READ_CASES.push({ channel: "files:readDraftDocument", args: [other] });
+}
+
 async function main(): Promise<void> {
   const suite = readSuite();
   const dataRoot = mkdtempSync(join(tmpdir(), "imboss-equivalence-"));
@@ -1146,6 +1400,12 @@ async function main(): Promise<void> {
     // lists) across chats — also unreachable from the E2E suite without a model,
     // so its rules are asserted here against the real queries.
     runWorkStatusChecks();
+
+    // The attachment reader: document classification, the main-side read
+    // (caps, missing/unreadable/non-document), the `imb-reader:` HTML view
+    // (link bridge + CSP, directory containment incl. symlinks) and the real
+    // channels the reader calls on message attachments / draft paths.
+    runAttachmentReaderChecks(dataRoot);
 
     // The task-progress reminder wakes the assistant about unfinished task
     // groups: its classification, cadence and guards are asserted here against

@@ -128,6 +128,7 @@ export function SessionThread({
   const {
     employeeId,
     chatId,
+    cronJobId,
     resolveMention,
     entries,
     loading,
@@ -184,6 +185,7 @@ export function SessionThread({
                     resolveMention={resolveMention}
                     employeeId={employeeId}
                     chatId={chatId}
+                    cronJobId={cronJobId}
                     isThinkingOpen={isThinkingOpen}
                     onToggleThinking={onToggleThinking}
                     locale={locale}
@@ -268,6 +270,7 @@ function SessionEntry({
   resolveMention,
   employeeId,
   chatId,
+  cronJobId,
   isThinkingOpen,
   onToggleThinking,
   locale,
@@ -280,6 +283,8 @@ function SessionEntry({
   /** Session identity, for the user row's attachment reveal IPC. */
   employeeId: number;
   chatId: number;
+  /** Cron job run session, when this transcript is one (`sessions:entries` / read channels). */
+  cronJobId?: string;
   /** Whether a thinking block renders expanded (forced by find, then the
    *  boss's own choice, then the streaming default). */
   isThinkingOpen: (key: string, fallback: boolean) => boolean;
@@ -318,6 +323,7 @@ function SessionEntry({
           entry={entry}
           employeeId={employeeId}
           chatId={chatId}
+          cronJobId={cronJobId}
           locale={locale}
         />
       );
@@ -388,11 +394,13 @@ function SessionUserRow({
   entry,
   employeeId,
   chatId,
+  cronJobId,
   locale,
 }: {
   entry: Extract<AgentSessionViewEntry, { kind: "user" }>;
   employeeId: number;
   chatId: number;
+  cronJobId?: string;
   locale: string;
 }): React.JSX.Element {
   const [revealError, setRevealError] = useState<string | null>(null);
@@ -411,13 +419,14 @@ function SessionUserRow({
             chatId,
             entry.id,
             index,
+            cronJobId,
           );
         } catch (err) {
           setRevealError(err instanceof Error ? err.message : String(err));
         }
       })();
     },
-    [chatId, employeeId, entry.id],
+    [chatId, cronJobId, employeeId, entry.id],
   );
 
   const openConversation = useCallback((targetChatId: number): void => {
@@ -442,6 +451,12 @@ function SessionUserRow({
         <SessionAttachments
           attachments={attachments}
           source={{ kind: "entry", entryId: entry.id }}
+          readerSource={{
+            employeeId,
+            chatId,
+            entryId: entry.id,
+            ...(cronJobId !== undefined ? { cronJobId } : {}),
+          }}
           onReveal={reveal}
           onOpenConversation={openConversation}
         />

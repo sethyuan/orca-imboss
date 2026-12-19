@@ -78,20 +78,46 @@
   flex: none;
 }
 
+/* Dark values follow the app theme: both the system preference (unless the
+   app explicitly chose light) and the manual `data-theme-mode="dark"` switch
+   must reach these chips — the media query alone left manual dark on light
+   chip colours. */
 @media (prefers-color-scheme: dark) {
-  .imb-bubble-chip {
+  :root:not([data-theme-mode="light"]) .imb-bubble-chip {
     background: rgba(255, 255, 255, 0.2);
   }
 
-  .imb-bubble-chip:hover:not(.imb-bubble-chip-static) {
+  :root:not([data-theme-mode="light"])
+    .imb-bubble-chip:hover:not(.imb-bubble-chip-static) {
     background: rgba(255, 255, 255, 0.5);
   }
 
-  .imb-msg.imb-self .imb-bubble-chip {
+  :root:not([data-theme-mode="light"]) .imb-msg.imb-self .imb-bubble-chip {
     background: rgba(64, 64, 64, 0.25);
   }
 
-  .imb-msg.imb-self .imb-bubble-chip:hover:not(.imb-bubble-chip-static) {
+  :root:not([data-theme-mode="light"])
+    .imb-msg.imb-self
+    .imb-bubble-chip:hover:not(.imb-bubble-chip-static) {
     background: rgba(64, 64, 64, 0.4);
   }
+}
+
+:root[data-theme-mode="dark"] .imb-bubble-chip {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+:root[data-theme-mode="dark"]
+  .imb-bubble-chip:hover:not(.imb-bubble-chip-static) {
+  background: rgba(255, 255, 255, 0.5);
+}
+
+:root[data-theme-mode="dark"] .imb-msg.imb-self .imb-bubble-chip {
+  background: rgba(64, 64, 64, 0.25);
+}
+
+:root[data-theme-mode="dark"]
+  .imb-msg.imb-self
+  .imb-bubble-chip:hover:not(.imb-bubble-chip-static) {
+  background: rgba(64, 64, 64, 0.4);
 }

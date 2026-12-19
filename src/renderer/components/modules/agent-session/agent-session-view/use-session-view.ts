@@ -1222,6 +1222,7 @@ export function useSessionView(
   return {
     employeeId,
     chatId,
+    cronJobId,
     resolveMention,
     entries,
     loading,

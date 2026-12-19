@@ -20,6 +20,10 @@ import {
   saveUploadedFile,
 } from "../attachments";
 import {
+  readAttachmentDocument,
+  resolveReaderResource,
+} from "../attachment-reader";
+import {
   createDirectory,
   createTransferTempPath,
   listDirectories,
@@ -120,6 +124,46 @@ export function registerFileHandlers(bind: Binder): void {
   // disk-backed user file (original path) is never removed.
   bind("files:deletePastedFile", (_ctx, path: unknown) => {
     deletePastedFile(assertString(path, "attachment path"));
+  });
+
+  /**
+   * Read one composer-draft attachment as a document (Markdown / HTML / PDF /
+   * plain text) for the reader.
+   *
+   * A draft has no stored id or messageId, so the renderer supplies the path it
+   * already holds in draft state — the same trust model as
+   * `files:readImageBytes`: main still gates the extension, caps the size and
+   * refuses anything but a regular file, and the renderer can only ever ask for
+   * one of those four readable kinds.
+   */
+  bind("files:readDraftDocument", (_ctx, path: unknown) => {
+    const safePath = assertString(path, "attachment path");
+    if (!isAbsolute(safePath)) {
+      throw new Error("The attachment path must be absolute.");
+    }
+    return readAttachmentDocument(safePath);
+  });
+
+  /**
+   * One resource of an `imb-reader:` HTML document view (the document itself +
+   * sibling CSS / JS / images / fonts). The renderer never names files: the
+   * token was minted by main for one document's directory and the resolver
+   * enforces containment. Served over the channel table so a remote shell can
+   * proxy it with the same contract.
+   */
+  bind("files:readerResource", (_ctx, token: unknown, relPath: unknown) => {
+    const safeToken = assertString(token, "reader token");
+    if (
+      relPath !== undefined &&
+      relPath !== null &&
+      typeof relPath !== "string"
+    ) {
+      throw new Error("The resource path must be a string.");
+    }
+    return resolveReaderResource(
+      safeToken,
+      typeof relPath === "string" ? relPath : "",
+    );
   });
 
   // Choose one or more folders from the native directory dialog. The path

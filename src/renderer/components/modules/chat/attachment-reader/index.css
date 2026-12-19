@@ -1,0 +1,480 @@
+/*
+ * In-app attachment reader (Markdown / HTML / PDF / plain text).
+ *
+ * A themed modal dialog — light/dark follows the app theme. Content paper
+ * follows the theme for our own renderers (MD/TXT) and is fixed white for
+ * documents that carry their own colours (HTML/PDF). Every duration/easing and
+ * colour comes from the shared tokens; the only local variables are the
+ * reader's own scrim, paper and sheet padding (see the design spec §3–§6).
+ */
+
+.imb-reader-overlay {
+  --imb-reader-scrim: rgba(0, 0, 0, 0.32);
+  position: fixed;
+  inset: 0;
+  z-index: 340;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: var(--imb-reader-scrim);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme-mode="light"]) .imb-reader-overlay {
+    --imb-reader-scrim: rgba(0, 0, 0, 0.56);
+  }
+}
+
+:root[data-theme-mode="dark"] .imb-reader-overlay {
+  --imb-reader-scrim: rgba(0, 0, 0, 0.56);
+}
+
+.imb-reader-overlay[data-phase="opening"] {
+  animation: imb-reader-scrim-in var(--imb-dur-2) var(--imb-ease-standard) both;
+}
+
+.imb-reader-overlay[data-phase="closing"] {
+  animation: imb-reader-scrim-out var(--imb-dur-2) var(--imb-ease-exit) both;
+}
+
+@keyframes imb-reader-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes imb-reader-scrim-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.imb-reader-dialog {
+  --imb-reader-paper: var(--imb-bg-content);
+  --imb-reader-sheet-x: 40px;
+  --imb-reader-sheet-y: 32px;
+  position: relative;
+  width: min(1080px, calc(100vw - 64px));
+  height: min(760px, calc(100vh - 64px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--imb-material-popover);
+  border: 1px solid var(--imb-sep-strong);
+  border-radius: var(--imb-radius-sheet);
+  box-shadow: var(--imb-highlight-top), var(--imb-shadow-3);
+  outline: none;
+}
+
+.imb-reader-dialog[data-kind="html"],
+.imb-reader-dialog[data-kind="pdf"] {
+  --imb-reader-paper: #ffffff;
+}
+
+.imb-reader-dialog[data-open="flip"] {
+  transform-origin: 0 0;
+  animation: imb-reader-flip-in var(--imb-dur-3) var(--imb-ease-emphasized) both;
+}
+
+.imb-reader-dialog[data-open="plain"] {
+  animation: imb-reader-dialog-in var(--imb-dur-3) var(--imb-ease-emphasized)
+    both;
+}
+
+.imb-reader-overlay[data-phase="closing"] .imb-reader-dialog[data-open="flip"] {
+  animation: imb-reader-flip-out var(--imb-dur-2) var(--imb-ease-exit) both;
+}
+
+.imb-reader-overlay[data-phase="closing"] .imb-reader-dialog[data-open="plain"],
+.imb-reader-overlay[data-phase="closing"] .imb-reader-dialog:not([data-open]) {
+  animation: imb-reader-dialog-out var(--imb-dur-2) var(--imb-ease-exit) both;
+}
+
+@keyframes imb-reader-flip-in {
+  from {
+    opacity: 0;
+    transform: translate(
+        var(--imb-reader-flip-tx, 0px),
+        var(--imb-reader-flip-ty, 0px)
+      )
+      scale(var(--imb-reader-flip-sx, 1), var(--imb-reader-flip-sy, 1));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes imb-reader-flip-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translate(
+        var(--imb-reader-flip-tx, 0px),
+        var(--imb-reader-flip-ty, 0px)
+      )
+      scale(var(--imb-reader-flip-sx, 1), var(--imb-reader-flip-sy, 1));
+  }
+}
+
+@keyframes imb-reader-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes imb-reader-dialog-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+.imb-reader-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--imb-space-2);
+  height: 44px;
+  padding: 0 var(--imb-space-2) 0 var(--imb-space-4);
+  border-bottom: 1px solid var(--imb-sep);
+  background: var(--imb-material-popover);
+}
+
+.imb-reader-kind-icon {
+  color: var(--imb-fg-muted);
+}
+
+.imb-reader-titles {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--imb-space-2);
+}
+
+.imb-reader-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--imb-fs-ui);
+  font-weight: var(--imb-fw-semibold);
+  line-height: var(--imb-leading-ui);
+  color: var(--imb-fg);
+}
+
+.imb-reader-meta {
+  flex: none;
+  white-space: nowrap;
+  font-size: var(--imb-fs-caption);
+  font-weight: var(--imb-fw-regular);
+  color: var(--imb-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.imb-reader-reveal {
+  flex: none;
+}
+
+.imb-reader-close {
+  flex: none;
+}
+
+.imb-reader-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--imb-reader-paper);
+}
+
+.imb-reader-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--imb-space-2);
+  background: var(--imb-reader-paper);
+  color: var(--imb-fg-muted);
+  font-size: var(--imb-fs-caption);
+}
+
+.imb-reader-spinner {
+  width: 16px;
+  height: 16px;
+}
+
+.imb-reader-content {
+  position: absolute;
+  inset: 0;
+  background: var(--imb-reader-paper);
+  opacity: 0;
+}
+
+.imb-reader-content:not(.imb-is-ready) {
+  pointer-events: none;
+}
+
+.imb-reader-overlay[data-phase="opening"] .imb-reader-content {
+  pointer-events: none;
+}
+
+.imb-reader-overlay[data-phase="open"] .imb-reader-content.imb-is-ready {
+  animation: imb-reader-content-in var(--imb-dur-2) var(--imb-ease-standard)
+    both;
+}
+
+.imb-reader-overlay[data-phase="closing"] .imb-reader-content.imb-is-ready {
+  opacity: 1;
+}
+
+@keyframes imb-reader-content-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.imb-reader-scroll {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: var(--imb-reader-sheet-y) var(--imb-reader-sheet-x);
+  box-sizing: border-box;
+}
+
+.imb-reader-sheet {
+  max-width: 760px;
+  min-width: 0;
+  margin: 0 auto;
+}
+
+.imb-reader-text {
+  margin: 0;
+  font-family: var(--imb-font-mono);
+  font-size: var(--imb-fs-ui);
+  line-height: var(--imb-leading-text);
+  color: var(--imb-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.imb-reader-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #ffffff;
+  color-scheme: normal;
+}
+
+.imb-reader-state {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: var(--imb-space-6);
+  box-sizing: border-box;
+}
+
+.imb-reader-state-box {
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--imb-space-2);
+  text-align: center;
+}
+
+.imb-reader-state-icon {
+  width: 32px;
+  height: 32px;
+  color: var(--imb-fg-tertiary);
+}
+
+.imb-reader-state-title {
+  font-size: var(--imb-fs-ui);
+  font-weight: var(--imb-fw-medium);
+  color: var(--imb-fg);
+}
+
+.imb-reader-state-desc {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--imb-fs-small);
+  line-height: var(--imb-leading-text);
+  color: var(--imb-fg-muted);
+}
+
+.imb-reader-state-actions {
+  display: flex;
+  gap: var(--imb-space-2);
+  margin-top: var(--imb-space-2);
+}
+
+.imb-reader-error {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--imb-space-2);
+  z-index: 2;
+  margin: 0;
+  padding: 0 var(--imb-space-4);
+  text-align: center;
+  font-size: var(--imb-fs-caption);
+  color: var(--imb-danger);
+  pointer-events: none;
+}
+
+.imb-reader-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--imb-space-2);
+  height: 36px;
+  border-top: 1px solid var(--imb-sep);
+}
+
+.imb-reader-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--imb-control-h);
+  min-width: 5ch;
+  padding: 0 var(--imb-space-2);
+  border: none;
+  border-radius: var(--imb-radius-control);
+  background: none;
+  color: var(--imb-fg-muted);
+  font: inherit;
+  font-size: var(--imb-fs-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--imb-motion-fast) var(--imb-ease-standard),
+    color var(--imb-motion-fast) var(--imb-ease-standard),
+    transform var(--imb-dur-1) var(--imb-ease-standard);
+}
+
+.imb-reader-count:hover {
+  background: var(--imb-fg-soft);
+  color: var(--imb-fg);
+}
+
+.imb-reader-count:active {
+  transform: scale(var(--imb-press-scale));
+}
+
+.imb-reader-count:focus-visible {
+  outline: none;
+  box-shadow: var(--imb-focus-ring);
+}
+
+.imb-reader-doclist {
+  z-index: 360;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.imb-reader-doclist-row {
+  border: none;
+  cursor: pointer;
+}
+
+.imb-reader-doclist-row:focus {
+  outline: none;
+}
+
+.imb-reader-doclist-row:focus:not(.imb-is-current) {
+  background: var(--imb-fg-soft);
+}
+
+.imb-reader-doclist .imb-reader-doclist-row.imb-is-current,
+.imb-reader-doclist .imb-reader-doclist-row.imb-is-current:hover,
+.imb-reader-doclist .imb-reader-doclist-row.imb-is-current:focus {
+  background: var(--imb-row-selected);
+  color: var(--imb-fg);
+  font-weight: var(--imb-fw-medium);
+}
+
+.imb-reader-doclist-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.imb-reader-doclist-ext {
+  flex: none;
+  font-size: var(--imb-fs-caption);
+  color: var(--imb-fg-muted);
+}
+
+.imb-reader-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 820px), (max-height: 600px) {
+  .imb-reader-dialog {
+    width: min(1080px, calc(100vw - 32px));
+    height: min(760px, calc(100vh - 32px));
+    --imb-reader-sheet-x: 20px;
+    --imb-reader-sheet-y: 24px;
+  }
+
+  .imb-reader-meta {
+    display: none;
+  }
+
+  .imb-reader-reveal-label {
+    display: none;
+  }
+}
+
+@media (max-width: 520px), (max-height: 420px) {
+  .imb-reader-dialog {
+    width: min(1080px, 100vw);
+    height: min(760px, 100vh);
+    border-radius: 0;
+    --imb-reader-sheet-x: 16px;
+    --imb-reader-sheet-y: 16px;
+  }
+}

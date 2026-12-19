@@ -1,6 +1,8 @@
 import { existsSync } from "fs";
 import { isAbsolute } from "path";
 import { splitAttachmentPrompt } from "../attachment-prompt";
+import { readAttachmentRecord } from "../attachment-reader";
+import type { AgentSessionAttachment } from "@shared/types";
 import {
   extractTextContent,
   readSessionEntries,
@@ -73,33 +75,13 @@ export function registerSessionHandlers(bind: Binder): void {
       index: unknown,
       cronJobId: unknown,
     ) => {
-      const safeEmployee = assertInteger(employeeId, "employee id");
-      const safeChat = assertInteger(chatId, "chat id");
-      const safeEntryId = assertString(entryId, "session entry id");
-      const safeIndex = assertInteger(index, "attachment index");
-      if (safeIndex < 0) {
-        throw new Error("Attachment index must be non-negative.");
-      }
-      const entries = await readSessionEntries(
-        safeEmployee,
-        safeChat,
-        assertCronJobId(cronJobId),
+      const attachment = await resolveSessionAttachment(
+        employeeId,
+        chatId,
+        entryId,
+        index,
+        cronJobId,
       );
-      const entry = entries.find((candidate) => candidate.id === safeEntryId);
-      if (entry === undefined || entry.type !== "message") {
-        throw new Error("Session entry does not exist.");
-      }
-      const message = entry.message as { role?: unknown; content?: unknown };
-      if (message.role !== "user") {
-        throw new Error("Session entry is not a user prompt.");
-      }
-      const { attachments } = splitAttachmentPrompt(
-        extractTextContent(message.content),
-      );
-      const attachment = attachments[safeIndex];
-      if (attachment === undefined) {
-        throw new Error("Attachment does not exist.");
-      }
       const path = attachment.path;
       if (path === undefined || path.length === 0) {
         throw new Error("Attachment location is unavailable.");
@@ -120,4 +102,74 @@ export function registerSessionHandlers(bind: Binder): void {
       getRevealer().showItemInFolder(path);
     },
   );
+
+  /**
+   * Read one document attachment of a persisted prompt for the in-app reader
+   * (Markdown / HTML / PDF / plain text). Same trust model as
+   * `sessions:revealAttachment`: main re-reads the prompt itself and gates the
+   * read through `readAttachmentRecord`.
+   */
+  bind(
+    "sessions:attachmentDocument",
+    async (
+      _ctx,
+      employeeId: unknown,
+      chatId: unknown,
+      entryId: unknown,
+      index: unknown,
+      cronJobId: unknown,
+    ) =>
+      readAttachmentRecord(
+        await resolveSessionAttachment(
+          employeeId,
+          chatId,
+          entryId,
+          index,
+          cronJobId,
+        ),
+      ),
+  );
+}
+
+/**
+ * Resolve one attachment of a persisted session prompt from its trusted record.
+ * Shared by the reveal and document channels so both enforce the same bounds
+ * checks: main re-reads the prompt, splits its `[Attachments]` block itself and
+ * returns the entry at `index`.
+ */
+async function resolveSessionAttachment(
+  employeeId: unknown,
+  chatId: unknown,
+  entryId: unknown,
+  index: unknown,
+  cronJobId: unknown,
+): Promise<AgentSessionAttachment> {
+  const safeEmployee = assertInteger(employeeId, "employee id");
+  const safeChat = assertInteger(chatId, "chat id");
+  const safeEntryId = assertString(entryId, "session entry id");
+  const safeIndex = assertInteger(index, "attachment index");
+  if (safeIndex < 0) {
+    throw new Error("Attachment index must be non-negative.");
+  }
+  const entries = await readSessionEntries(
+    safeEmployee,
+    safeChat,
+    assertCronJobId(cronJobId),
+  );
+  const entry = entries.find((candidate) => candidate.id === safeEntryId);
+  if (entry === undefined || entry.type !== "message") {
+    throw new Error("Session entry does not exist.");
+  }
+  const message = entry.message as { role?: unknown; content?: unknown };
+  if (message.role !== "user") {
+    throw new Error("Session entry is not a user prompt.");
+  }
+  const { attachments } = splitAttachmentPrompt(
+    extractTextContent(message.content),
+  );
+  const attachment = attachments[safeIndex];
+  if (attachment === undefined) {
+    throw new Error("Attachment does not exist.");
+  }
+  return attachment;
 }

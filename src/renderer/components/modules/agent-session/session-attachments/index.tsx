@@ -1,11 +1,18 @@
+import { readerKindForAttachment } from "@shared/attachment-reader";
 import { isPreviewableImage } from "@shared/image-attachments";
 import { toImbFileUrl } from "@shared/imb-file";
 import { t } from "@shared/l10n";
 import type { AgentSessionAttachment, ImageTargetSource } from "@shared/types";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { cls } from "reactutils";
 import { isAnnotatedCopyName } from "@shared/constants/image-annotation";
 import { IconChat, IconFile, IconFolder } from "../../../icons";
+import {
+  ATTACHMENT_READER_ENABLED,
+  AttachmentReader,
+  type ReaderDocument,
+  type ReaderOrigin,
+} from "../../chat/attachment-reader";
 import { AnnotatedCopies } from "../../chat/image-annotation/copies";
 import {
   IMAGE_PREVIEW_ENABLED,
@@ -36,6 +43,18 @@ export interface SessionAttachmentsProps {
    * of them ("image 1 of session entry …"). Omitted ⇒ not annotatable.
    */
   source?: ImageTargetSource;
+  /**
+   * Session identity of the persisted prompt, so previewable document chips can
+   * read their content (and reveal) through the trusted entry-id channels.
+   * Omitted for a send still waiting in the transcript placeholder (no entry
+   * to resolve yet) — its chips stay non-previewable.
+   */
+  readerSource?: {
+    employeeId: number;
+    chatId: number;
+    entryId: string;
+    cronJobId?: string;
+  };
 }
 
 /**
@@ -91,6 +110,7 @@ export function SessionAttachments({
   onOpenConversation,
   className,
   source,
+  readerSource,
 }: SessionAttachmentsProps): React.JSX.Element | null {
   /**
    * Attachment indices whose `<img>` failed to decode. Keyed by attachment
@@ -100,6 +120,39 @@ export function SessionAttachments({
   const [failedImages, setFailedImages] = useState<ReadonlySet<number>>(
     () => new Set(),
   );
+  const [reader, setReader] = useState<{
+    index: number;
+    origin: ReaderOrigin;
+  } | null>(null);
+
+  // Previewable documents in attachment order — the reader's sequence.
+  const documents: ReaderDocument[] =
+    ATTACHMENT_READER_ENABLED && readerSource !== undefined
+      ? attachments.flatMap((attachment, index) => {
+          if (attachment.kind !== "file") return [];
+          const path = attachment.path;
+          if (path === undefined || path.length === 0) return [];
+          const kind = readerKindForAttachment(attachment.name);
+          return kind === null
+            ? []
+            : [
+                {
+                  index,
+                  name: attachment.name,
+                  kind,
+                  ...(attachment.sizeLabel !== undefined
+                    ? { sizeLabel: attachment.sizeLabel }
+                    : {}),
+                },
+              ];
+        })
+      : [];
+  const docCount = documents.length;
+  useEffect(() => {
+    setReader((value) =>
+      value === null || value.index < docCount ? value : null,
+    );
+  }, [docCount]);
 
   if (attachments.length === 0) return null;
 
@@ -134,6 +187,22 @@ export function SessionAttachments({
   const chips = attachments
     .map((attachment, index) => ({ attachment, index }))
     .filter(({ index }) => !imageIndices.has(index) || failedImages.has(index));
+  const docPositions = new Map(
+    documents.map((doc, position) => [doc.index, { doc, position }] as const),
+  );
+  const openReader = (position: number, el: HTMLElement): void => {
+    setReader({
+      index: position,
+      origin: { el, rect: el.getBoundingClientRect() },
+    });
+  };
+  const closeReader = (): void => {
+    const origin = reader?.origin;
+    setReader(null);
+    if (origin !== undefined && origin.el.isConnected) {
+      origin.el.focus({ preventScroll: true });
+    }
+  };
 
   return (
     <div
@@ -177,8 +246,13 @@ export function SessionAttachments({
               attachment.chatId > 0
                 ? attachment.chatId
                 : null;
-            const revealable = chatId === null && onReveal !== undefined;
-            const clickable = chatId !== null || revealable;
+            const preview = docPositions.get(index);
+            const revealable =
+              chatId === null &&
+              preview === undefined &&
+              onReveal !== undefined;
+            const clickable =
+              chatId !== null || preview !== undefined || revealable;
             const detail =
               chatId !== null
                 ? t("Conversation")
@@ -188,10 +262,18 @@ export function SessionAttachments({
             const title =
               chatId !== null
                 ? t("Open conversation")
-                : attachment.path !== undefined && attachment.path.length > 0
-                  ? attachment.path
-                  : t("File location is unavailable.");
-            const onClick = (): void => {
+                : preview !== undefined
+                  ? t("Preview")
+                  : attachment.path !== undefined && attachment.path.length > 0
+                    ? attachment.path
+                    : t("File location is unavailable.");
+            const onClick = (
+              event: React.MouseEvent<HTMLButtonElement>,
+            ): void => {
+              if (preview !== undefined) {
+                openReader(preview.position, event.currentTarget);
+                return;
+              }
               if (revealable) {
                 onReveal(index);
                 return;
@@ -209,6 +291,7 @@ export function SessionAttachments({
                   !clickable && "imb-bubble-chip-static",
                 )}
                 aria-disabled={!clickable}
+                data-reader-kind={preview?.doc.kind}
                 title={title}
                 onClick={clickable ? onClick : undefined}
               >
@@ -228,6 +311,39 @@ export function SessionAttachments({
           })}
         </div>
       )}
+      {reader !== null &&
+        readerSource !== undefined &&
+        documents[reader.index] !== undefined && (
+          <AttachmentReader
+            documents={documents}
+            index={reader.index}
+            onIndexChange={(next) =>
+              setReader((value) =>
+                value === null ? null : { ...value, index: next },
+              )
+            }
+            onClosed={closeReader}
+            load={(doc) =>
+              imb.sessions.attachmentDocument(
+                readerSource.employeeId,
+                readerSource.chatId,
+                readerSource.entryId,
+                doc.index,
+                readerSource.cronJobId,
+              )
+            }
+            onReveal={(doc) =>
+              imb.sessions.revealAttachment(
+                readerSource.employeeId,
+                readerSource.chatId,
+                readerSource.entryId,
+                doc.index,
+                readerSource.cronJobId,
+              )
+            }
+            origin={reader.origin}
+          />
+        )}
     </div>
   );
 }

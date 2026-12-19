@@ -38,7 +38,7 @@
   overscroll-behavior: contain;
 }
 
-.imb-attach-popup>* {
+.imb-attach-popup > * {
   flex-shrink: 0;
 }
 
@@ -160,6 +160,23 @@
 .imb-attached-file-open:focus-visible {
   box-shadow: var(--imb-focus-ring);
   outline: none;
+}
+
+/* A previewable draft document's open button: the same chip-filling recipe as
+   the picture thumbnail, but a pointer cursor and a hover fill (there is no
+   thumbnail to read). */
+.imb-attached-doc-open {
+  cursor: pointer;
+  transition: background var(--imb-motion-fast) var(--imb-ease-standard);
+}
+
+.imb-attached-doc-open:hover {
+  background: var(--imb-fg-soft);
+}
+
+.imb-attached-file-thumb .imb-attached-doc-open .imb-file-icon-placeholder svg {
+  width: 16px;
+  height: 16px;
 }
 
 .imb-attached-file-thumb .imb-file-icon-placeholder {

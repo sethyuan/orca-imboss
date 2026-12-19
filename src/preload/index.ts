@@ -1,4 +1,5 @@
 import { DEFAULT_LOCALE } from "@shared/constants/locales";
+import type { AttachmentDocumentResult } from "@shared/attachment-reader";
 import type {
   AgentPrompt,
   AgentPromptInput,
@@ -179,6 +180,17 @@ const api = {
      */
     deletePastedFile: (path: string) =>
       ipcRenderer.invoke("files:deletePastedFile", path) as Promise<void>,
+    /**
+     * Read one composer-draft attachment as a document (Markdown / HTML / PDF /
+     * plain text) for the reader. A draft has no stored id, so the renderer
+     * passes the path it holds in draft state; main still gates the extension,
+     * caps the size and rejects non-regular files.
+     */
+    readDraftDocument: (path: string) =>
+      ipcRenderer.invoke(
+        "files:readDraftDocument",
+        path,
+      ) as Promise<AttachmentDocumentResult>,
     /**
      * Choose one or more folders from the native directory dialog. Resolves to
      * the folder name + absolute path, or `null` when cancelled. The path is
@@ -522,6 +534,17 @@ const api = {
         answers,
         attachments,
       ) as Promise<Message>,
+    /**
+     * Read one document attachment (Markdown / HTML / PDF / plain text) for the
+     * in-app reader. Same trust model as `revealAttachment`: the renderer passes
+     * the message id + index only, main resolves the stored record itself.
+     */
+    attachmentDocument: (messageId: number, index: number) =>
+      ipcRenderer.invoke(
+        "messages:attachmentDocument",
+        messageId,
+        index,
+      ) as Promise<AttachmentDocumentResult>,
     /** Reveal an attachment's file in the OS file manager (main resolves the path). */
     revealAttachment: (messageId: number, index: number) =>
       ipcRenderer.invoke(
@@ -713,6 +736,26 @@ const api = {
         index,
         cronJobId,
       ) as Promise<void>,
+    /**
+     * Read one document attachment of a persisted prompt for the in-app reader
+     * (trust model of `sessions:revealAttachment`: main re-reads the prompt
+     * itself; the renderer never passes a path).
+     */
+    attachmentDocument: (
+      employeeId: number,
+      chatId: number,
+      entryId: string,
+      index: number,
+      cronJobId?: string,
+    ) =>
+      ipcRenderer.invoke(
+        "sessions:attachmentDocument",
+        employeeId,
+        chatId,
+        entryId,
+        index,
+        cronJobId,
+      ) as Promise<AttachmentDocumentResult>,
   },
 
   providers: {

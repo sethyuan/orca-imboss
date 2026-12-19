@@ -7,6 +7,7 @@ import { formatAnswerPrompt } from "../agent/ask-answer-prompt";
 import * as dbChats from "../db/chats";
 import * as dbMessages from "../db/messages";
 import { agentPrompt, validateAttachmentsPayload } from "../attachment-prompt";
+import { readAttachmentRecord } from "../attachment-reader";
 import { validateCommentsPayload } from "../comment-prompt";
 import { getRevealer } from "../platform";
 import { assertInteger, assertObject, assertString } from "./helpers";
@@ -178,6 +179,19 @@ export function registerMessageHandlers(bind: Binder): void {
         kind: attachment.kind ?? "file",
       };
     },
+  );
+
+  /**
+   * Read one document attachment (Markdown / HTML / PDF / plain text) for the
+   * in-app reader. Same trust model as `messages:revealAttachment`: the
+   * renderer supplies the message id + index only, and main resolves + reads the
+   * stored record itself (`readAttachmentRecord` gates the extension, caps the
+   * size and rejects non-regular files).
+   */
+  bind(
+    "messages:attachmentDocument",
+    (_ctx, messageId: unknown, index: unknown) =>
+      readAttachmentRecord(resolveAttachment(messageId, index)),
   );
 
   // Reveal a message attachment in the OS file manager. The renderer only

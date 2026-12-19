@@ -38,6 +38,10 @@ import {
   registerImbFileHandler,
   registerImbFileScheme,
 } from "./imb-file-protocol";
+import {
+  registerReaderProtocolHandler,
+  registerReaderScheme,
+} from "./reader-protocol";
 import { initIntegrations, shutdownIntegrations } from "./integrations";
 import { registerRemoteHandlers } from "./ipc";
 import { registerLocalHandlers } from "./ipc/local";
@@ -120,8 +124,10 @@ if (!isRemote) {
 }
 
 // Must run before the `app` `ready` event (Electron requires it): registers the
-// `imb-file:` scheme used by `<img>` to load attachment/avatar files directly.
+// `imb-file:` scheme used by `<img>` to load attachment/avatar files directly,
+// and `imb-reader:` used by the attachment reader's sandboxed HTML frame.
 registerImbFileScheme();
+registerReaderScheme();
 
 // Single instance
 const singleInstanceLock = app.requestSingleInstanceLock();
@@ -258,6 +264,8 @@ app.whenReady().then(() => {
   // Serve `imb-file:` requests (attachment / avatar images). Must be registered
   // before the first window loads.
   registerImbFileHandler();
+  // Serve reader HTML views (`imb-reader:`) from the documents' own folders.
+  registerReaderProtocolHandler();
 
   // Start enabled IM integrations (WeChat / QQ / Telegram) in the background.
   void initIntegrations();

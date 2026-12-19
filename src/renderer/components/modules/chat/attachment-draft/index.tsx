@@ -1,4 +1,5 @@
 import { MAX_COMMENTS_PER_MESSAGE } from "@shared/constants/comments";
+import { readerKindForAttachment } from "@shared/attachment-reader";
 import { isAnnotatedCopyName } from "@shared/constants/image-annotation";
 import { t } from "@shared/l10n";
 import type { ImageMark } from "@shared/types";
@@ -9,6 +10,12 @@ import type { PendingComment } from "../../../../comment-draft";
 import { draftMarkViews } from "../../../../image-annotation-draft";
 import { IconChat, IconComment, IconFile, IconFolder } from "../../../icons";
 import { Tooltip } from "../../../tooltip";
+import {
+  ATTACHMENT_READER_ENABLED,
+  AttachmentReader,
+  type ReaderDocument,
+  type ReaderOrigin,
+} from "../attachment-reader";
 import type { MarkView } from "../image-annotation/marks-layer";
 import type { LightboxAnnotation, LightboxImage } from "../image-lightbox";
 import { ImageLightbox } from "../image-lightbox";
@@ -80,6 +87,49 @@ export function DraftAttachmentChips({
   const [failedPreviews, setFailedPreviews] = useState<ReadonlySet<number>>(
     () => new Set(),
   );
+  // Previewable documents among the draft chips (only ones already on disk have
+  // a path and can be read). Image chips keep their own viewer; the sequence is
+  // the document subset in chip order.
+  const documents = useMemo<ReaderDocument[]>(() => {
+    if (!ATTACHMENT_READER_ENABLED) return [];
+    return items.flatMap((item, index) => {
+      const attachment = item.attachment;
+      if (attachment.kind !== undefined && attachment.kind !== "file") {
+        return [];
+      }
+      const path = attachment.path;
+      if (typeof path !== "string" || path.length === 0) return [];
+      const kind = readerKindForAttachment(attachment.name);
+      return kind === null
+        ? []
+        : [{ index, name: attachment.name, kind, size: attachment.size }];
+    });
+  }, [items]);
+  const docByItemIndex = useMemo(
+    () => new Map(documents.map((doc) => [doc.index, doc] as const)),
+    [documents],
+  );
+  const [reader, setReader] = useState<{
+    index: number;
+    origin: ReaderOrigin;
+  } | null>(null);
+  const documentCount = documents.length;
+  useEffect(() => {
+    setReader((value) =>
+      value === null || value.index < documentCount ? value : null,
+    );
+  }, [documentCount]);
+  const closeReader = (): void => {
+    const origin = reader?.origin;
+    setReader(null);
+    if (onViewerClose !== undefined) {
+      onViewerClose();
+      return;
+    }
+    if (origin !== undefined && origin.el.isConnected) {
+      origin.el.focus({ preventScroll: true });
+    }
+  };
 
   /**
    * Image chips in draft order. A chip shows a thumbnail (and so can be opened
@@ -230,6 +280,33 @@ export function DraftAttachmentChips({
                       }
                     />
                   </button>
+                ) : docByItemIndex.has(index) ? (
+                  // Only a document already on disk is previewable; a
+                  // JS-constructed pending file has no path and stays static.
+                  <button
+                    type="button"
+                    className="imb-attached-file-open imb-attached-doc-open"
+                    aria-label={t("Preview")}
+                    title={t("Preview")}
+                    data-reader-kind={docByItemIndex.get(index)?.kind}
+                    onClick={(event) => {
+                      const position = documents.findIndex(
+                        (itemDoc) => itemDoc.index === index,
+                      );
+                      if (position < 0) return;
+                      setReader({
+                        index: position,
+                        origin: {
+                          el: event.currentTarget,
+                          rect: event.currentTarget.getBoundingClientRect(),
+                        },
+                      });
+                    }}
+                  >
+                    <div className="imb-file-icon-placeholder">
+                      <IconFile />
+                    </div>
+                  </button>
                 ) : (
                   <div className="imb-file-icon-placeholder">
                     {item.attachment.kind === "chat" ? (
@@ -302,6 +379,26 @@ export function DraftAttachmentChips({
             setLightboxAnnotating(false);
             onViewerClose?.();
           }}
+        />
+      )}
+      {reader !== null && documents[reader.index] !== undefined && (
+        <AttachmentReader
+          documents={documents}
+          index={reader.index}
+          onIndexChange={(next) =>
+            setReader((value) =>
+              value === null ? null : { ...value, index: next },
+            )
+          }
+          onClosed={closeReader}
+          load={async (doc) => {
+            const path = items[doc.index]?.attachment.path;
+            if (typeof path !== "string" || path.length === 0) {
+              return { status: "unavailable", reason: "missing" };
+            }
+            return await imb.files.readDraftDocument(path);
+          }}
+          origin={reader.origin}
         />
       )}
     </>

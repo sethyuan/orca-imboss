@@ -1,12 +1,22 @@
 import { isPreviewableImage } from "@shared/image-attachments";
+import {
+  readerKindForAttachment,
+  type AttachmentDocumentResult,
+} from "@shared/attachment-reader";
 import { toImbFileUrl } from "@shared/imb-file";
 import { t } from "@shared/l10n";
 import type { ImageTargetSource, MessageAttachment } from "@shared/types";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { cls } from "reactutils";
 import { appStore } from "../../../../app-store";
 import { IconChat, IconFile, IconFolder } from "../../../icons";
 import { isAnnotatedCopyName } from "@shared/constants/image-annotation";
+import {
+  ATTACHMENT_READER_ENABLED,
+  AttachmentReader,
+  type ReaderDocument,
+  type ReaderOrigin,
+} from "../attachment-reader";
 import { AnnotatedCopies } from "../image-annotation/copies";
 import {
   IMAGE_PREVIEW_ENABLED,
@@ -46,6 +56,11 @@ export interface MessageAttachmentsView {
   copies: ImageStackImage[];
   /** Non-image / failed-image attachments rendered as chips, in message order. */
   chips: AttachmentChip[];
+  /**
+   * Previewable documents (md / html / pdf / txt) in attachment order — the
+   * reader's sequence. Empty when the reader is switched off.
+   */
+  documents: ReaderDocument[];
   /** At least one image survived to the stack. */
   showStack: boolean;
   /** Which row the pictures belong to, for image annotations. */
@@ -56,6 +71,10 @@ export interface MessageAttachmentsView {
   markImageFailed: (index: number) => void;
   /** Reveal one attachment in the OS file manager. */
   reveal: (index: number) => void;
+  /** Same reveal, rejecting on failure (the reader shows its own inline error). */
+  revealDocument: (index: number) => Promise<void>;
+  /** Read one attachment as a reader document (main resolves the stored record). */
+  loadDocument: (index: number) => Promise<AttachmentDocumentResult>;
   /** Open the conversation a `kind: "chat"` attachment references. */
   openConversation: (chatId: number) => void;
 }
@@ -146,6 +165,30 @@ export function useMessageAttachments({
     .map((attachment, index) => ({ attachment, index }))
     .filter(({ index }) => !imageIndices.has(index) || failedImages.has(index));
 
+  // Documents the in-app reader can open: file attachments with an on-disk
+  // path whose extension is one of the four readable kinds. Images stay on the
+  // image deck and are not part of this sequence.
+  const documents: ReaderDocument[] = ATTACHMENT_READER_ENABLED
+    ? all.flatMap((attachment, index) => {
+        if (attachment.kind !== undefined && attachment.kind !== "file") {
+          return [];
+        }
+        const path = attachment.path;
+        if (typeof path !== "string" || path.length === 0) return [];
+        const kind = readerKindForAttachment(attachment.name);
+        return kind === null
+          ? []
+          : [
+              {
+                index,
+                name: attachment.name,
+                kind,
+                size: attachment.size,
+              },
+            ];
+      })
+    : [];
+
   const reveal = (index: number): void => {
     setRevealError(null);
     // Wrapped in an async IIFE (not `.catch()` on the returned value) so a
@@ -159,6 +202,12 @@ export function useMessageAttachments({
       }
     })();
   };
+
+  const revealDocument = (index: number): Promise<void> =>
+    imb.messages.revealAttachment(messageId, index);
+
+  const loadDocument = (index: number): Promise<AttachmentDocumentResult> =>
+    imb.messages.attachmentDocument(messageId, index);
 
   // A chat attachment is a reference, not a file: clicking it opens the
   // referenced conversation instead of revealing anything on disk. Root chats
@@ -189,11 +238,14 @@ export function useMessageAttachments({
     stack,
     copies,
     chips,
+    documents,
     showStack: stack.length > 0,
     source,
     revealError,
     markImageFailed,
     reveal,
+    revealDocument,
+    loadDocument,
     openConversation,
   };
 }
@@ -227,8 +279,34 @@ export function MessageAttachments({
   view,
   self,
 }: MessageAttachmentsProps): React.JSX.Element | null {
+  const [reader, setReader] = useState<{
+    index: number;
+    origin: ReaderOrigin;
+  } | null>(null);
+  const documentCount = view.documents.length;
+  useEffect(() => {
+    setReader((value) =>
+      value === null || value.index < documentCount ? value : null,
+    );
+  }, [documentCount]);
   if (!view.hasAttachments) return null;
-  const { stack, copies, chips, revealError } = view;
+  const { stack, copies, chips, documents, revealError } = view;
+  const docPositions = new Map(
+    documents.map((doc, position) => [doc.index, { doc, position }] as const),
+  );
+  const openReader = (position: number, el: HTMLElement): void => {
+    setReader({
+      index: position,
+      origin: { el, rect: el.getBoundingClientRect() },
+    });
+  };
+  const closeReader = (): void => {
+    const origin = reader?.origin;
+    setReader(null);
+    if (origin !== undefined && origin.el.isConnected) {
+      origin.el.focus({ preventScroll: true });
+    }
+  };
   return (
     <>
       <div className="imb-bubble-attachments">
@@ -256,7 +334,9 @@ export function MessageAttachments({
               const hasPath =
                 typeof attachment.path === "string" &&
                 attachment.path.length > 0;
-              const clickable = chatId !== null || hasPath;
+              const preview = docPositions.get(index);
+              const clickable =
+                chatId !== null || preview !== undefined || hasPath;
               return (
                 <button
                   key={`${attachment.name}-${attachment.size}-${index}`}
@@ -266,21 +346,27 @@ export function MessageAttachments({
                     !clickable && "imb-bubble-chip-static",
                   )}
                   aria-disabled={!clickable}
+                  data-reader-kind={preview?.doc.kind}
                   title={
                     chatId !== null
                       ? t("Open conversation")
-                      : hasPath
-                        ? attachment.kind === "folder"
-                          ? t("Open folder")
-                          : t("Show in folder")
-                        : t("File location is unavailable.")
+                      : preview !== undefined
+                        ? t("Preview")
+                        : hasPath
+                          ? attachment.kind === "folder"
+                            ? t("Open folder")
+                            : t("Show in folder")
+                          : t("File location is unavailable.")
                   }
                   onClick={
                     chatId !== null
                       ? () => view.openConversation(chatId)
-                      : hasPath
-                        ? () => view.reveal(index)
-                        : undefined
+                      : preview !== undefined
+                        ? (event) =>
+                            openReader(preview.position, event.currentTarget)
+                        : hasPath
+                          ? () => view.reveal(index)
+                          : undefined
                   }
                 >
                   {chatId !== null ? (
@@ -308,6 +394,21 @@ export function MessageAttachments({
       </div>
       {revealError !== null && (
         <div className="imb-bubble-attachment-error">{revealError}</div>
+      )}
+      {reader !== null && documents[reader.index] !== undefined && (
+        <AttachmentReader
+          documents={documents}
+          index={reader.index}
+          onIndexChange={(next) =>
+            setReader((value) =>
+              value === null ? null : { ...value, index: next },
+            )
+          }
+          onClosed={closeReader}
+          load={(doc) => view.loadDocument(doc.index)}
+          onReveal={(doc) => view.revealDocument(doc.index)}
+          origin={reader.origin}
+        />
       )}
     </>
   );

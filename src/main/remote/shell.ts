@@ -9,6 +9,7 @@ import { installDesktopPlatform } from "../desktop/platform";
 import { registerRemoteHandlers } from "../ipc";
 import { registerLocalHandlers } from "../ipc/local";
 import { registerRemoteImbFileHandler } from "../imb-file-protocol";
+import { registerRemoteReaderProtocolHandler } from "../reader-protocol";
 import { getFilePicker, getRevealer, getThemeApplier } from "../platform";
 import { isBinaryTailChannel, splitBinaryArgs } from "../rpc/files-guard";
 import { initLocale } from "../locale";
@@ -102,6 +103,13 @@ export async function startRemoteShell(options: RemoteOptions): Promise<void> {
       headers: { "content-type": imageMimeForPath(path) },
     });
   });
+
+  // `imb-reader:` serves an HTML document and its sibling resources out of the
+  // backend's filesystem over the channel table; the shell only relays one
+  // resource request per fetch and keeps the CSP/headers.
+  registerRemoteReaderProtocolHandler((token, relPath) =>
+    client.invoke("files:readerResource", [token, relPath]),
+  );
 
   // Events: the backend pushes the same channel names the renderer already
   // subscribes to through the preload bridge. When the backend could not replay
