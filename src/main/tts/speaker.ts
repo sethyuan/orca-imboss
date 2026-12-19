@@ -32,6 +32,7 @@ import {
   truncateAtSentence,
 } from "@shared/tts-text";
 import * as dbChats from "../db/chats";
+import * as dbEmployees from "../db/employees";
 import { getMessageById, onMessageAppended } from "../db/messages";
 import { getResolvedLocale } from "../locale";
 import { sendToRenderer } from "../notifications";
@@ -45,6 +46,7 @@ import {
   getTtsConfig,
   isValidTtsBaseUrl,
   sanitizeTtsConfig,
+  ttsConfigured,
   ttsReadyReason,
   updateTtsConfig,
   voiceMismatch,
@@ -82,6 +84,8 @@ interface RuntimeState extends CatalogState {
 interface ActiveUtterance {
   utteranceId: string;
   controller: AbortController;
+  /** Employee the utterance speaks for; `null` for preview / unknown speakers. */
+  employeeId: number | null;
 }
 
 const state: RuntimeState = {
@@ -101,6 +105,8 @@ let active: ActiveUtterance | null = null;
  * event must name that utterance too.
  */
 let lastUtteranceId: string | null = null;
+/** Employee of the last-started utterance (as `lastUtteranceId`). */
+let lastEmployeeId: number | null = null;
 let unsubscribe: (() => void) | null = null;
 /**
  * Latest-started catalog probe. Entering Settings probes automatically while a
@@ -153,10 +159,7 @@ export function handleAppended(
     const config = getTtsConfig();
     const chat = dbChats.getChat(message.chatId);
     if (chat === null) return;
-    const reason = ttsReadyReason(config, {
-      voices: currentVoices(config),
-      authFailed: state.authFailed,
-    });
+    const reason = ttsReadyReason(config, { authFailed: state.authFailed });
     if (
       !shouldAutoSpeak({
         kind: message.kind,
@@ -174,6 +177,10 @@ export function handleAppended(
     if (text === null) return;
     const spoken = truncateAtSentence(text, config.maxChars);
     if (spoken.length === 0) return;
+    const voiceConfig = withEmployeeVoice(config, message.senderEmployeeId);
+    // A sender whose effective voice is unusable for the known list stays
+    // silent: this is not a global failure (other employees still read).
+    if (voiceMismatch(voiceConfig.voice, currentVoices(config))) return;
     void runUtterance({
       text: spoken,
       source: "auto",
@@ -181,7 +188,8 @@ export function handleAppended(
       speakKey: null,
       chatId: message.chatId,
       chatTitle: chat.title,
-      config,
+      config: voiceConfig,
+      employeeId: message.senderEmployeeId,
     });
   } catch (err) {
     // A read-aloud failure must never break the message store's append path.
@@ -210,10 +218,7 @@ export function getCatalogSnapshot(): TtsCatalogSnapshot {
 export function getState(): TtsState {
   const config = getTtsConfig();
   const voices = currentVoices(config);
-  const reason = ttsReadyReason(config, {
-    voices,
-    authFailed: state.authFailed,
-  });
+  const reason = ttsReadyReason(config, { authFailed: state.authFailed });
   const hint = ttsKeyHint();
   return {
     config,
@@ -221,6 +226,7 @@ export function getState(): TtsState {
     keyHint: hint,
     ready: reason === "ok",
     reason,
+    configured: ttsConfigured(config),
     lastError: state.lastError,
     voices,
     models: state.models,
@@ -334,9 +340,11 @@ export async function refreshCatalog(): Promise<TtsCatalog> {
   };
 }
 
-export async function preview(): Promise<TtsSpeakResult> {
-  const config = getTtsConfig();
-  const problem = availabilityProblem(config);
+export async function preview(voice?: string | null): Promise<TtsSpeakResult> {
+  const base = getTtsConfig();
+  const chosen = typeof voice === "string" ? voice.trim() : "";
+  const config = chosen.length > 0 ? { ...base, voice: chosen } : base;
+  const problem = availabilityProblem(config, null);
   if (problem !== null) return { ok: false, error: problem };
   void runUtterance({
     text: ttsPreviewText(getResolvedLocale()),
@@ -346,6 +354,7 @@ export async function preview(): Promise<TtsSpeakResult> {
     chatId: null,
     chatTitle: null,
     config,
+    employeeId: null,
   });
   return { ok: true };
 }
@@ -362,6 +371,7 @@ export async function speakMessage(messageId: number): Promise<TtsSpeakResult> {
       chatId: message.chatId,
       chatTitle: chat?.title ?? null,
     },
+    message.senderEmployeeId,
   );
 }
 
@@ -369,13 +379,18 @@ export async function speakMessage(messageId: number): Promise<TtsSpeakResult> {
 export async function speakText(
   text: string,
   speakKey: string,
+  employeeId: number | null = null,
 ): Promise<TtsSpeakResult> {
-  return startManualReading(speechTextForMessage("text", text), {
-    messageId: null,
-    speakKey,
-    chatId: null,
-    chatTitle: null,
-  });
+  return startManualReading(
+    speechTextForMessage("text", text),
+    {
+      messageId: null,
+      speakKey,
+      chatId: null,
+      chatTitle: null,
+    },
+    employeeId,
+  );
 }
 
 function startManualReading(
@@ -386,9 +401,10 @@ function startManualReading(
     chatId: number | null;
     chatTitle: string | null;
   },
+  employeeId: number | null,
 ): TtsSpeakResult {
-  const config = getTtsConfig();
-  const problem = availabilityProblem(config);
+  const config = withEmployeeVoice(getTtsConfig(), employeeId);
+  const problem = availabilityProblem(config, employeeId);
   if (problem !== null) return { ok: false, error: problem };
   if (text === null) {
     return { ok: false, error: "This message has nothing to read aloud." };
@@ -402,11 +418,22 @@ function startManualReading(
     source: "manual",
     ...target,
     config,
+    employeeId,
   });
   return { ok: true };
 }
 
 export function stop(): void {
+  abortActive();
+}
+
+/**
+ * Stop the current reading only when it speaks for `employeeId` (their voice
+ * was just changed). Unrelated employee edits must not cut a reading short.
+ */
+export function abortForEmployee(employeeId: number): void {
+  const speakingFor = active !== null ? active.employeeId : lastEmployeeId;
+  if (speakingFor !== employeeId) return;
   abortActive();
 }
 
@@ -418,6 +445,7 @@ interface UtteranceJob {
   chatId: number | null;
   chatTitle: string | null;
   config: TtsConfig;
+  employeeId: number | null;
 }
 
 /** Thrown when `abortActive()` aborted the utterance; its `tts:cancelled` was already sent. */
@@ -441,8 +469,9 @@ async function runUtterance(job: UtteranceJob): Promise<void> {
   abortActive();
   const controller = new AbortController();
   const utteranceId = randomUUID();
-  active = { utteranceId, controller };
+  active = { utteranceId, controller, employeeId: job.employeeId };
   lastUtteranceId = utteranceId;
+  lastEmployeeId = job.employeeId;
 
   // A manual read of a long message legitimately runs for minutes, so a flat
   // total deadline would cut it off; the total grows with the sentence count
@@ -611,16 +640,61 @@ function currentVoices(config: TtsConfig): string[] | null {
   return state.voicesModel === config.model ? state.voices : null;
 }
 
+/** The configured model's cached voice list, or `null` when unknown. */
+export function getKnownVoices(): string[] | null {
+  return currentVoices(getTtsConfig());
+}
+
+/**
+ * The global config with the speaking employee's own voice applied (when it
+ * has one). A missing employee falls back to the default voice.
+ */
+function withEmployeeVoice(
+  config: TtsConfig,
+  employeeId: number | null,
+): TtsConfig {
+  if (employeeId === null) return config;
+  let voice = "";
+  try {
+    voice = dbEmployees.getEmployee(employeeId)?.voice.trim() ?? "";
+  } catch (err) {
+    // A lookup failure must not break reading: fall back to the default voice.
+    console.error(
+      "[tts] failed to read the speaking employee's voice:",
+      err instanceof Error ? err.message : err,
+    );
+  }
+  return voice.length > 0 ? { ...config, voice } : config;
+}
+
 /** Why a manual/preview utterance cannot start, or `null` when it can. */
-function availabilityProblem(config: TtsConfig): string | null {
+function availabilityProblem(
+  config: TtsConfig,
+  employeeId: number | null,
+): string | null {
   if (!isValidTtsBaseUrl(config.baseUrl)) {
     return "Set the service URL in Settings › Voice first.";
   }
   if (config.model.length === 0) {
     return "Set the model in Settings › Voice first.";
   }
-  if (voiceMismatch(config, currentVoices(config))) {
+  if (voiceMismatch(config.voice, currentVoices(config))) {
+    if (employeeId !== null) {
+      const name = employeeVoiceOwnerName(employeeId);
+      if (name.length > 0) {
+        return `Pick a voice for ${name} in Employees first.`;
+      }
+    }
     return "Pick a voice in Settings › Voice first.";
   }
   return null;
+}
+
+function employeeVoiceOwnerName(employeeId: number): string {
+  try {
+    const employee = dbEmployees.getEmployee(employeeId);
+    return employee?.voice.trim().length ? (employee.name.trim() ?? "") : "";
+  } catch {
+    return "";
+  }
 }

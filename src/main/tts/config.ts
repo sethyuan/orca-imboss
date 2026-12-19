@@ -186,39 +186,36 @@ export function updateTtsConfig(patch: TtsConfigPatch): TtsConfig {
 }
 
 export interface TtsReadinessRuntime {
-  /** Voices reported for the configured model, `null` when unknown. */
-  voices: string[] | null;
   authFailed: boolean;
+}
+
+/** Service URL and model are present, i.e. the settings that gate the employee voice field. */
+export function ttsConfigured(config: TtsConfig): boolean {
+  return isValidTtsBaseUrl(config.baseUrl) && config.model.trim().length > 0;
 }
 
 /**
  * Configuration readiness: can this config synthesise at all? Independent of
  * `config.enabled` (the "read aloud automatically" switch), which the caller
- * checks separately — manual reading keeps working while it is off.
+ * checks separately — manual reading keeps working while it is off. Voice is
+ * checked per utterance against the speaking employee (`voiceMismatch`).
  */
 export function ttsReadyReason(
   config: TtsConfig,
   runtime: TtsReadinessRuntime,
 ): TtsNotReadyReason {
-  if (
-    !isValidTtsBaseUrl(config.baseUrl) ||
-    config.model.length === 0 ||
-    voiceMismatch(config, runtime.voices)
-  ) {
+  if (!isValidTtsBaseUrl(config.baseUrl) || config.model.length === 0) {
     return "incomplete";
   }
   if (runtime.authFailed) return "auth-failed";
   return "ok";
 }
 
-/** True when the configured voice cannot be used against a known voice list. */
-export function voiceMismatch(
-  config: TtsConfig,
-  voices: string[] | null,
-): boolean {
+/** True when the voice cannot be used against a known voice list. */
+export function voiceMismatch(voice: string, voices: string[] | null): boolean {
   if (voices === null || voices.length === 0) return false;
-  if (config.voice.length === 0) return true;
-  return !voices.includes(config.voice);
+  if (voice.length === 0) return true;
+  return !voices.includes(voice);
 }
 
 function sanitizeKinds(raw: unknown): TtsSpeakKind[] {

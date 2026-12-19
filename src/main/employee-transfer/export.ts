@@ -209,6 +209,7 @@ function buildExportPayload(employee: Employee): {
     skills: [...employee.skills],
     modelId: employee.modelId,
     thinkingLevel: employee.thinkingLevel,
+    voice: employee.voice,
     avatar: avatarRel,
   };
 

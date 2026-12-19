@@ -4,6 +4,7 @@ import {
   isThinkingLevel,
   type ThinkingLevel,
 } from "@shared/constants/thinking";
+import { TTS_MAX_VOICE_LENGTH } from "@shared/constants/tts";
 import type {
   Employee,
   EmployeeDeleteResult,
@@ -108,7 +109,7 @@ export function getAssistant(): Employee | null {
 export function createEmployee(input: EmployeeInput): Employee {
   const result = getDB()
     .prepare(
-      "INSERT INTO employees (name, role, system_prompt, mcp, skills, model_id, thinking_level) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO employees (name, role, system_prompt, mcp, skills, model_id, thinking_level, voice) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .run(
       validateName(input.name) ?? "",
@@ -120,6 +121,7 @@ export function createEmployee(input: EmployeeInput): Employee {
       ),
       sanitizeModelId(validateModelId(input.modelId)),
       validateThinkingLevel(input.thinkingLevel),
+      validateVoice(input.voice) ?? "",
     );
   const created = getEmployee(Number(result.lastInsertRowid));
   if (!created) throw new Error("Failed to create employee.");
@@ -135,10 +137,10 @@ export function updateEmployee(
 
   if (id === ASSISTANT_ID) {
     // The assistant's profile is restricted: name, systemPrompt (appended to
-    // ASSISTANT_SYSTEM_PROMPT), skills, modelId and thinkingLevel are editable;
-    // role and mcp are immutable and defensively rejected if provided. Skills
-    // are user-selectable so the assistant can be taught additional work
-    // methods beyond its code-shipped built-in skills.
+    // ASSISTANT_SYSTEM_PROMPT), skills, modelId, thinkingLevel and voice are
+    // editable; role and mcp are immutable and defensively rejected if
+    // provided. Skills are user-selectable so the assistant can be taught
+    // additional work methods beyond its code-shipped built-in skills.
     const immutable: Array<keyof EmployeeInput> = ["role", "mcp"];
     if (immutable.some((key) => input[key] !== undefined)) {
       throw new Error(
@@ -153,7 +155,7 @@ export function updateEmployee(
     );
     getDB()
       .prepare(
-        "UPDATE employees SET name = ?, system_prompt = ?, skills = ?, model_id = ?, thinking_level = ? WHERE id = ?",
+        "UPDATE employees SET name = ?, system_prompt = ?, skills = ?, model_id = ?, thinking_level = ?, voice = ? WHERE id = ?",
       )
       .run(
         input.name !== undefined ? validateName(input.name) : current.name,
@@ -169,6 +171,7 @@ export function updateEmployee(
         input.thinkingLevel !== undefined
           ? validateThinkingLevel(input.thinkingLevel)
           : current.thinkingLevel,
+        input.voice !== undefined ? validateVoice(input.voice) : current.voice,
         id,
       );
     return getEmployee(id);
@@ -188,7 +191,7 @@ export function updateEmployee(
 
   getDB()
     .prepare(
-      "UPDATE employees SET name = ?, role = ?, system_prompt = ?, mcp = ?, skills = ?, model_id = ?, thinking_level = ? WHERE id = ?",
+      "UPDATE employees SET name = ?, role = ?, system_prompt = ?, mcp = ?, skills = ?, model_id = ?, thinking_level = ?, voice = ? WHERE id = ?",
     )
     .run(
       input.name !== undefined ? validateName(input.name) : current.name,
@@ -206,6 +209,7 @@ export function updateEmployee(
       input.thinkingLevel !== undefined
         ? validateThinkingLevel(input.thinkingLevel)
         : current.thinkingLevel,
+      input.voice !== undefined ? validateVoice(input.voice) : current.voice,
       id,
     );
   return getEmployee(id);
@@ -339,6 +343,10 @@ function toEmployee(row: EmployeeRow): Employee {
     thinkingLevel: isThinkingLevel(row.thinking_level)
       ? row.thinking_level
       : null,
+    voice:
+      typeof row.voice === "string"
+        ? row.voice.trim().slice(0, TTS_MAX_VOICE_LENGTH)
+        : "",
     avatar: row.avatar,
     avatarVersion: avatarVersion(row.avatar),
     disabled: row.disabled === 1,
@@ -473,6 +481,17 @@ function validateThinkingLevel(
 ): ThinkingLevel | null {
   if (level == null || !isThinkingLevel(level)) return null;
   return level;
+}
+
+/** Validate `voice` — a trimmed name up to `TTS_MAX_VOICE_LENGTH`; empty clears it. */
+function validateVoice(voice: string | undefined): string | undefined {
+  if (voice === undefined) return undefined;
+  if (typeof voice !== "string") throw new Error("Voice must be a string.");
+  const trimmed = voice.trim();
+  if (trimmed.length > TTS_MAX_VOICE_LENGTH) {
+    throw new Error("Voice name is too long.");
+  }
+  return trimmed;
 }
 
 /** True when the employee id appears in at least one chat's participants array. */

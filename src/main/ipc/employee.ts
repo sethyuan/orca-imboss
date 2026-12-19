@@ -24,6 +24,7 @@ import {
   reconcileEmployeeRefsOnRead,
 } from "../employee-events";
 import { getAppInfo } from "../platform";
+import { abortForEmployee } from "../tts/speaker";
 import { showOpenDialog, showSaveDialog } from "./dialog";
 import { assertInteger, assertString, parsePageQuery } from "./helpers";
 import type { Binder } from "../rpc/types";
@@ -53,8 +54,14 @@ export function registerEmployeeHandlers(bind: Binder): void {
 
   bind("employees:update", (_ctx, id: unknown, input: EmployeeInput) => {
     const safeId = assertInteger(id, "employee id");
+    const before = dbEmployees.getEmployee(safeId);
     const employee = dbEmployees.updateEmployee(safeId, input);
-    if (employee) notifyEmployeesChanged([safeId]);
+    if (employee) {
+      if (before !== null && before.voice !== employee.voice) {
+        abortForEmployee(safeId);
+      }
+      notifyEmployeesChanged([safeId]);
+    }
     return employee;
   });
 

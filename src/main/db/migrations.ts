@@ -276,6 +276,13 @@ const MIGRATIONS: Array<(db: Database) => void> = [
       ALTER TABLE chats ADD COLUMN project_dir TEXT;
     `);
   },
+  // 13 — per-employee read-aloud voice name. NULL/empty = inherit the default
+  // voice stored in `app.tts.config`.
+  (db) => {
+    db.exec(`
+      ALTER TABLE employees ADD COLUMN voice TEXT;
+    `);
+  },
 ];
 
 export function migrate(db: Database): void {

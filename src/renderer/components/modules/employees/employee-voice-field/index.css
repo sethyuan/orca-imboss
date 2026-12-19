@@ -1,0 +1,12 @@
+.imb-emp-voice-row {
+  display: flex;
+  align-items: center;
+  gap: var(--imb-space-2);
+  flex-wrap: wrap;
+}
+
+.imb-emp-voice-row .imb-input,
+.imb-emp-voice-row .imb-select {
+  flex: 1;
+  min-width: 200px;
+}

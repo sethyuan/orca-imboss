@@ -3,6 +3,8 @@ import { t } from "@shared/l10n";
 import type { Employee, EmployeeInput, ModelOption } from "@shared/types";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cls } from "reactutils";
+import { useApp } from "../../../../app-store";
+import { requestCatalogProbe } from "../../../../tts-catalog-probe";
 import {
   defaultModelSelectNote,
   defaultThinkingSelectNote,
@@ -22,6 +24,7 @@ import { MultiSelect, type MultiSelectOption } from "../../../multi-select";
 import { Select } from "../../../select";
 import { Textarea } from "../../../textarea";
 import { AvatarCropModal } from "../avatar-crop-modal";
+import { EmployeeVoiceField } from "../employee-voice-field";
 import "./index.css";
 
 export interface EmployeeDetailProps {
@@ -59,6 +62,7 @@ export function EmployeeDetail({
   onAvatarUpdated,
 }: EmployeeDetailProps): React.JSX.Element {
   const isAssistant = employee.id === 0;
+  const { tts } = useApp();
   // role/mcp never enter the assistant's form so they are never sent on patch;
   // skills are user-selectable for the assistant (built-in skills are always
   // included by the session on top of the selection).
@@ -70,6 +74,7 @@ export function EmployeeDetail({
           skills: employee.skills,
           modelId: employee.modelId ?? "",
           thinkingLevel: employee.thinkingLevel,
+          voice: employee.voice,
         }
       : {
           name: employee.name,
@@ -79,6 +84,7 @@ export function EmployeeDetail({
           skills: employee.skills,
           modelId: employee.modelId ?? "",
           thinkingLevel: employee.thinkingLevel,
+          voice: employee.voice,
         },
   );
   const [avatar, setAvatar] = useState<string | null>(employee.avatar);
@@ -118,6 +124,14 @@ export function EmployeeDetail({
       if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, []);
+
+  // The voice field needs the service's voice list; entering the page with a
+  // configured speech service probes it once when it is not cached yet.
+  useEffect(() => {
+    if (tts.configured && tts.voices === null) {
+      requestCatalogProbe(tts.catalogKey);
+    }
+  }, [tts.configured, tts.voices, tts.catalogKey]);
 
   const onAvatarPicked = (file: File | undefined): void => {
     if (!file) return;
@@ -442,6 +456,17 @@ export function EmployeeDetail({
             }
           />
         </Field>
+
+        {tts.configured && (
+          <EmployeeVoiceField
+            employeeId={employee.id}
+            value={form.voice ?? ""}
+            voices={tts.voices}
+            previewing={tts.speaking && tts.source === "preview"}
+            onChange={(voice) => setForm({ ...form, voice })}
+            onCommit={(voice) => scheduleSave({ ...form, voice })}
+          />
+        )}
       </DetailBody>
 
       {!isAssistant && (

@@ -1,7 +1,9 @@
 import { isThinkingLevel } from "@shared/constants/thinking";
 import { t } from "@shared/l10n";
 import type { Employee, EmployeeInput, ModelOption } from "@shared/types";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useApp } from "../../../../app-store";
+import { requestCatalogProbe } from "../../../../tts-catalog-probe";
 import { Button } from "../../../button";
 import { Field } from "../../../field";
 import { Input } from "../../../input";
@@ -9,6 +11,7 @@ import { Modal } from "../../../modal";
 import { MultiSelect, type MultiSelectOption } from "../../../multi-select";
 import { Select } from "../../../select";
 import { Textarea } from "../../../textarea";
+import { EmployeeVoiceField } from "../employee-voice-field";
 import {
   defaultModelSelectNote,
   defaultThinkingSelectNote,
@@ -47,8 +50,16 @@ export function EmployeeRecruitModal({
   const [skills, setSkills] = useState<string[]>([]);
   const [modelId, setModelId] = useState("");
   const [thinkingLevel, setThinkingLevel] = useState("");
+  const [voice, setVoice] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { tts } = useApp();
+
+  useEffect(() => {
+    if (open && tts.configured && tts.voices === null) {
+      requestCatalogProbe(tts.catalogKey);
+    }
+  }, [open, tts.configured, tts.voices, tts.catalogKey]);
 
   const reset = (): void => {
     setName("");
@@ -58,6 +69,7 @@ export function EmployeeRecruitModal({
     setSkills([]);
     setModelId("");
     setThinkingLevel("");
+    setVoice("");
     setError(null);
   };
 
@@ -74,6 +86,7 @@ export function EmployeeRecruitModal({
         skills,
         modelId: modelId || null,
         thinkingLevel: isThinkingLevel(thinkingLevel) ? thinkingLevel : null,
+        voice,
       });
       if (created) {
         reset();
@@ -204,6 +217,17 @@ export function EmployeeRecruitModal({
           onChange={setThinkingLevel}
         />
       </Field>
+      {tts.configured && (
+        <EmployeeVoiceField
+          employeeId={0}
+          idPrefix="emp-voice-new"
+          value={voice}
+          voices={tts.voices}
+          previewing={tts.speaking && tts.source === "preview"}
+          onChange={setVoice}
+          onCommit={setVoice}
+        />
+      )}
     </Modal>
   );
 }

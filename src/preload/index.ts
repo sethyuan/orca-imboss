@@ -917,17 +917,19 @@ const api = {
     clearKey: () => ipcRenderer.invoke("tts:clearKey") as Promise<TtsState>,
     refreshCatalog: () =>
       ipcRenderer.invoke("tts:refreshCatalog") as Promise<TtsCatalog>,
-    preview: () => ipcRenderer.invoke("tts:preview") as Promise<TtsSpeakResult>,
+    preview: (voice?: string | null) =>
+      ipcRenderer.invoke("tts:preview", voice) as Promise<TtsSpeakResult>,
     speakMessage: (messageId: number) =>
       ipcRenderer.invoke(
         "tts:speakMessage",
         messageId,
       ) as Promise<TtsSpeakResult>,
-    speakText: (text: string, speakKey: string) =>
+    speakText: (text: string, speakKey: string, employeeId?: number | null) =>
       ipcRenderer.invoke(
         "tts:speakText",
         text,
         speakKey,
+        employeeId,
       ) as Promise<TtsSpeakResult>,
     stop: () => ipcRenderer.invoke("tts:stop") as Promise<void>,
     onStarted: (cb: (event: TtsStartedEvent) => void) =>

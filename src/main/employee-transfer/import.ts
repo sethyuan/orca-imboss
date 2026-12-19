@@ -23,6 +23,7 @@ import {
   isThinkingLevel,
   type ThinkingLevel,
 } from "@shared/constants/thinking";
+import { TTS_MAX_VOICE_LENGTH } from "@shared/constants/tts";
 import { t } from "@shared/l10n";
 import type {
   Employee,
@@ -372,6 +373,7 @@ export async function applyEmployeeImport(
       skills: skillLinks,
       modelId,
       thinkingLevel: manifest.employee.thinkingLevel,
+      voice: manifest.employee.voice,
     });
 
     // --------------------------------------------------------------- avatar
@@ -633,6 +635,7 @@ async function buildPreview(args: {
       skills: manifest.employee.skills,
       modelId: manifest.employee.modelId,
       thinkingLevel: manifest.employee.thinkingLevel,
+      voice: manifest.employee.voice,
       avatarDataUrl,
     },
     skills: previewSkills,
@@ -853,6 +856,7 @@ function parseManifest(stagingRoot: string): EmployeeExportManifest {
       skills: readStringList(employee["skills"]),
       modelId: readOptionalText(employee["modelId"], 256),
       thinkingLevel,
+      voice: readOptionalText(employee["voice"], TTS_MAX_VOICE_LENGTH) ?? "",
       avatar,
     },
     mcpServers,

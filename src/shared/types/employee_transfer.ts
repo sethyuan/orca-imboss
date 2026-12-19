@@ -28,6 +28,8 @@ export interface EmployeeExportRecord {
   skills: string[];
   modelId: string | null;
   thinkingLevel: ThinkingLevel | null;
+  /** Read-aloud voice name; empty = inherit the default voice. */
+  voice: string;
   /** Archive-relative path of the avatar image, or null when there is none. */
   avatar: string | null;
 }
@@ -132,6 +134,7 @@ export interface EmployeeImportPreview {
     skills: string[];
     modelId: string | null;
     thinkingLevel: ThinkingLevel | null;
+    voice: string;
     /**
      * Preview-only `data:` URL of the package avatar, so the confirmation
      * dialog can show it. `null` when the package has no avatar, it exceeds

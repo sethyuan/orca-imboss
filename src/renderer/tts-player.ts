@@ -70,9 +70,13 @@ export async function speakMessage(messageId: number): Promise<void> {
   }
 }
 
-async function speakText(key: string, text: string): Promise<void> {
+async function speakText(
+  key: string,
+  text: string,
+  employeeId: number | null,
+): Promise<void> {
   try {
-    const result = await imb.tts.speakText(text, key);
+    const result = await imb.tts.speakText(text, key, employeeId);
     if (!result.ok) {
       showError(result.error ?? "Could not read this message aloud.");
     }
@@ -81,9 +85,9 @@ async function speakText(key: string, text: string): Promise<void> {
   }
 }
 
-export async function previewTts(): Promise<void> {
+export async function previewTts(voice?: string | null): Promise<void> {
   try {
-    const result = await imb.tts.preview();
+    const result = await imb.tts.preview(voice);
     if (!result.ok) showError(result.error ?? "Preview failed.");
   } catch (err) {
     showError(err instanceof Error ? err.message : String(err));
@@ -91,7 +95,9 @@ export async function previewTts(): Promise<void> {
 }
 
 /** What the meta-row button reads: a stored message or a session text row. */
-export type SpeakTarget = { messageId: number } | { key: string; text: string };
+export type SpeakTarget =
+  | { messageId: number }
+  | { key: string; text: string; employeeId?: number | null };
 
 interface SpeakingState {
   readonly speaking: boolean;
@@ -120,7 +126,7 @@ export function toggleSpeak(target: SpeakTarget): void {
   if ("messageId" in target) {
     void speakMessage(target.messageId);
   } else {
-    void speakText(target.key, target.text);
+    void speakText(target.key, target.text, target.employeeId ?? null);
   }
 }
 
@@ -150,9 +156,36 @@ function applyState(state: TtsState): void {
   if (appStore.tts.canRead !== canRead) {
     appStore.tts.canRead = canRead;
   }
+  const configured = state.configured === true;
+  if (appStore.tts.configured !== configured) {
+    appStore.tts.configured = configured;
+  }
+  const voices = state.voices === null ? null : [...state.voices];
+  if (!sameVoiceList(appStore.tts.voices, voices)) {
+    appStore.tts.voices = voices;
+  }
+  const catalogKey = configured
+    ? JSON.stringify([
+        state.config.baseUrl,
+        state.config.model,
+        state.hasKey,
+        state.keyHint ?? "",
+      ])
+    : null;
+  if (appStore.tts.catalogKey !== catalogKey) {
+    appStore.tts.catalogKey = catalogKey;
+  }
   if (appStore.tts.rate !== state.config.rate) {
     appStore.tts.rate = state.config.rate;
   }
+}
+
+function sameVoiceList(
+  a: readonly string[] | null,
+  b: readonly string[] | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return a.length === b.length && a.every((voice, index) => voice === b[index]);
 }
 
 function speechSettingsKey(config: TtsConfig): string {

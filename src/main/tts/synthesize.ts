@@ -11,7 +11,7 @@ import type { TtsAudioFormat, TtsConfig } from "@shared/types";
 import { splitSentences } from "@shared/tts-text";
 import { concatAudio, type AudioSegment } from "./audio-merge";
 import { TtsError, synthesizeSentence } from "./client";
-import { getTtsConfig, ttsReadyReason } from "./config";
+import { getTtsConfig, ttsReadyReason, voiceMismatch } from "./config";
 import { readTtsKey } from "./credentials";
 import { getCatalogSnapshot } from "./speaker";
 
@@ -39,6 +39,8 @@ export interface TtsHttpSynthOptions {
 
 const NOT_CONFIGURED_MESSAGE =
   "Read-aloud is not configured in imboss. Set it up in Settings › Voice first.";
+const VOICE_NOT_USABLE_MESSAGE =
+  "The default read-aloud voice is not offered by the configured model. Pick one in Settings › Voice or pass a voice.";
 
 let activeSyntheses = 0;
 
@@ -55,9 +57,16 @@ export async function synthesizeSpeech(
   };
   // Only `incomplete` blocks (same rule as manual reading in the app): a stale
   // `authFailed` from automatic reading must not hide a working service.
-  const reason = ttsReadyReason(effective, { voices, authFailed: false });
+  const reason = ttsReadyReason(effective, { authFailed: false });
   if (reason === "incomplete") {
     return { ok: false, reason: "not-ready", message: NOT_CONFIGURED_MESSAGE };
+  }
+  if (voiceMismatch(effective.voice, voices)) {
+    return {
+      ok: false,
+      reason: "not-ready",
+      message: VOICE_NOT_USABLE_MESSAGE,
+    };
   }
   const sentences = splitSentences(options.text);
   if (sentences.length === 0) {

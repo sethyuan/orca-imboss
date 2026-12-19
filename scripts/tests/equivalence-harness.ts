@@ -119,6 +119,12 @@ import { createLocalInvoker } from "../../src/main/api-server";
 import { addEventSink } from "../../src/main/rpc/broadcast";
 import { concatWav } from "../../src/main/tts/audio-merge";
 import {
+  ttsConfigured,
+  ttsReadyReason,
+  voiceMismatch,
+} from "../../src/main/tts/config";
+import type { TtsConfig } from "../../src/shared/types";
+import {
   loadApiServerConfig,
   resolveApiListen,
   saveApiServerConfig,
@@ -5476,6 +5482,136 @@ async function runApiSuite(
           concatWav([wavA, badFmt]) === null &&
           concatWav([wavA, Buffer.from("not-a-wav")]) === null &&
           concatWav([]) === null,
+      );
+
+      // ── per-employee read-aloud voice ─────────────────────────────────
+      await direct("tts:updateConfig", { voice: "" });
+      const noVoiceReply = await speechPost({ text: "你好。" });
+      const noVoiceState = await direct("tts:getState");
+      check(
+        "an unusable default voice answers 409 while status stays ready",
+        noVoiceReply.status === 409 &&
+          noVoiceReply.body?.error?.type === "conflict" &&
+          noVoiceState?.reason === "ok" &&
+          noVoiceState?.ready === true &&
+          noVoiceState?.configured === true &&
+          JSON.stringify(noVoiceState?.voices) ===
+            JSON.stringify(["serena", "vivian"]),
+        `${noVoiceReply.status} ${JSON.stringify(noVoiceReply.body)} reason=${noVoiceState?.reason}`,
+      );
+      await direct("tts:updateConfig", { voice: "serena" });
+
+      const voiceConfig: TtsConfig = {
+        enabled: false,
+        baseUrl: "http://127.0.0.1:9212/v1",
+        model: "mock-tts",
+        voice: "",
+        rate: 1,
+        kinds: ["report", "ask", "text"],
+        maxChars: 800,
+        format: "mp3",
+        privacyAcknowledged: false,
+      };
+      check(
+        "ttsReadyReason no longer treats an empty voice as incomplete",
+        ttsReadyReason(voiceConfig, { authFailed: false }) === "ok" &&
+          ttsReadyReason(
+            { ...voiceConfig, model: "" },
+            { authFailed: false },
+          ) === "incomplete",
+      );
+      check(
+        "ttsConfigured requires a valid URL and a non-empty model",
+        ttsConfigured(voiceConfig) &&
+          !ttsConfigured({ ...voiceConfig, model: "   " }) &&
+          !ttsConfigured({ ...voiceConfig, baseUrl: "not-a-url" }),
+      );
+      check(
+        "voiceMismatch flags empty/unknown only when the voice list is known",
+        voiceMismatch("", ["serena"]) &&
+          voiceMismatch("nope", ["serena"]) &&
+          !voiceMismatch("serena", ["serena"]) &&
+          !voiceMismatch("", null),
+      );
+
+      const voiceCreate = await direct("employees:create", {
+        name: "Voice Tester",
+        voice: "  vivian  ",
+      });
+      check(
+        "employees:create stores a trimmed per-employee voice",
+        voiceCreate?.voice === "vivian",
+        JSON.stringify(voiceCreate),
+      );
+      const voiceKept = await direct("employees:update", voiceCreate.id, {
+        role: "tester with voice",
+      });
+      check(
+        "employees:update without a voice keeps the stored one",
+        voiceKept?.voice === "vivian" &&
+          voiceKept?.role === "tester with voice",
+        JSON.stringify(voiceKept),
+      );
+      const voiceCleared = await direct("employees:update", voiceCreate.id, {
+        voice: "   ",
+      });
+      check(
+        "employees:update clears the voice with a blank value",
+        voiceCleared?.voice === "",
+        JSON.stringify(voiceCleared?.voice),
+      );
+      check(
+        "employees:update rejects a non-string or too-long voice",
+        (await rejects(() =>
+          direct("employees:update", voiceCreate.id, { voice: 42 }),
+        )) &&
+          (await rejects(() =>
+            direct("employees:update", voiceCreate.id, {
+              voice: "v".repeat(129),
+            }),
+          )),
+      );
+      const assistantVoice = await direct("employees:update", 0, {
+        voice: "serena",
+      });
+      check(
+        "the built-in assistant (id 0) accepts a per-employee voice",
+        assistantVoice?.voice === "serena",
+        JSON.stringify(assistantVoice?.voice),
+      );
+
+      const teamTools = createTeamToolDefinitions({
+        env: { rootDir: tmpdir() },
+        employeeId: 0,
+        chatId: 1,
+      });
+      const setEmployeesTool = teamTools.find(
+        (tool) => tool.name === "imb_set_employees",
+      );
+      if (!setEmployeesTool) throw new Error("missing imb_set_employees");
+      const toolVoice = await callTeamTool(setEmployeesTool, "voice-ok", {
+        employees: [{ id: voiceCreate.id, voice: "vivian" }],
+      });
+      check(
+        "imb_set_employees stores a known voice from the configured model's list",
+        (
+          (await direct("employees:list")) as Array<{
+            id: number;
+            voice: string;
+          }>
+        ).some(
+          (employee) =>
+            employee.id === voiceCreate.id && employee.voice === "vivian",
+        ),
+        JSON.stringify(toolResultJson(toolVoice)),
+      );
+      check(
+        "imb_set_employees rejects a voice the configured model does not offer",
+        await rejects(() =>
+          callTeamTool(setEmployeesTool, "voice-bad", {
+            employees: [{ id: voiceCreate.id, voice: "nope" }],
+          }),
+        ),
       );
     } finally {
       await speech.close();

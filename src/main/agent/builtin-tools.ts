@@ -13,6 +13,7 @@ import { ASSISTANT_ID } from "@shared/constants/employees";
 import { IMAGE_GENERATION_ENABLED } from "@shared/constants/image-gen";
 import { MAX_PROJECT_FOLDER_PATH_LENGTH } from "@shared/constants/projects";
 import { READ_CHAT_PROMPT } from "@shared/constants/prompts";
+import { TTS_MAX_VOICE_LENGTH } from "@shared/constants/tts";
 import { t } from "@shared/l10n";
 import type {
   AgentEnvironment,
@@ -58,6 +59,7 @@ import { alertOneLine } from "./alert-text";
 import { resolveAskGroup } from "./ask-group";
 import { resolveProgressGroup } from "./progress-group";
 import { notifyEmployeesChanged } from "../employee-events";
+import * as ttsSpeaker from "../tts/speaker";
 import { notifyAlert } from "../notifications";
 import { materializeSessionFile, sessionPathFor } from "./session-files";
 import {
@@ -641,7 +643,7 @@ function setEmployeesTool(): AnyPiTool {
     name: "imb_set_employees",
     label: "Set employees",
     description:
-      "Batch create or update employees (name, role, system prompt, linked MCP servers, skills, model, thinking level). " +
+      "Batch create or update employees (name, role, system prompt, linked MCP servers, skills, model, thinking level, read-aloud voice). " +
       "Each item omits `id` to create a new employee or passes `id` to update an existing one. " +
       "`id: 0` targets the built-in assistant itself (self-edit) and is only allowed when the boss explicitly asks; " +
       "the assistant's `role` and `mcp` are immutable. " +
@@ -687,6 +689,15 @@ function setEmployeesTool(): AnyPiTool {
               Type.Null(),
             ]),
           ),
+          voice: Type.Optional(
+            Type.Union(
+              [Type.String({ maxLength: TTS_MAX_VOICE_LENGTH }), Type.Null()],
+              {
+                description:
+                  "Read-aloud voice name for this employee (empty/null = inherit the default voice). Must be one of the configured speech model's voices when that list is known.",
+              },
+            ),
+          ),
         }),
         { minItems: 1, maxItems: 50 },
       ),
@@ -703,6 +714,7 @@ function setEmployeesTool(): AnyPiTool {
           modelId?: string | null;
           thinkingLevel?:
             "off" | "low" | "medium" | "high" | "xhigh" | "max" | null;
+          voice?: string | null;
         }[];
       };
       // Reject invented MCP/skill names: the session composes its tools and
@@ -718,9 +730,36 @@ function setEmployeesTool(): AnyPiTool {
           assertAssignableRefs(item, capabilities);
         }
       }
+      const knownVoices = ttsSpeaker.getKnownVoices();
+      if (knownVoices !== null && knownVoices.length > 0) {
+        for (const item of input.employees) {
+          const voice = typeof item.voice === "string" ? item.voice.trim() : "";
+          if (voice.length > 0 && !knownVoices.includes(voice)) {
+            throw new Error(
+              `Voice "${voice}" is not offered by the configured speech model. Known voices: ${knownVoices.join(", ")}.`,
+            );
+          }
+        }
+      }
+      const previousVoices = new Map<number, string>();
+      for (const item of input.employees) {
+        if (item.id === undefined) continue;
+        const before = dbEmployees.getEmployee(item.id);
+        if (before !== null) previousVoices.set(item.id, before.voice);
+      }
       const ids = dbEmployees.upsertEmployees(
-        input.employees.map((item) => ({ ...item })),
+        input.employees.map((item) => ({
+          ...item,
+          voice: item.voice === null ? "" : item.voice,
+        })),
       );
+      for (const id of ids) {
+        const before = previousVoices.get(id);
+        const after = dbEmployees.getEmployee(id);
+        if (before !== undefined && after !== null && before !== after.voice) {
+          ttsSpeaker.abortForEmployee(id);
+        }
+      }
       // The renderer caches employees for chat avatars/names; let it refresh so
       // newly recruited staff show up without visiting the Employees module.
       // Goes through the shared helper so the work-status board (which seats the

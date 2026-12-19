@@ -10,7 +10,10 @@ export interface TtsConfig {
   baseUrl: string;
   /** Request `model`; empty = not configured. */
   model: string;
-  /** Voice name; empty = the server's default voice. */
+  /**
+   * Default voice name used by employees without a voice of their own (and by
+   * preview / HTTP API synthesis); empty = the server's default voice.
+   */
   voice: string;
   /** Playback rate only (applied in the renderer, never sent to the server). */
   rate: number;
@@ -29,8 +32,8 @@ export type TtsConfigPatch = Partial<TtsConfig>;
 /**
  * Whether the configuration can synthesise at all — independent of the
  * "read aloud automatically" switch (manual reading works while it is off):
- * - `incomplete`: URL / model missing, or the server reported a voice list and
- *   the configured voice is empty or not in it (oMLX answers 500 for both).
+ * - `incomplete`: URL / model missing (a voice that is unusable for a known
+ *   list is checked per utterance instead, since voice is per employee).
  * - `auth-failed`: the last request was rejected with 401/403.
  * - `ok`: configured and usable.
  */
@@ -49,6 +52,8 @@ export interface TtsState {
   keyHint: string | null;
   ready: boolean;
   reason: TtsNotReadyReason;
+  /** Service URL is a valid http(s) URL and the model is non-empty. */
+  configured: boolean;
   /** Last sanitized, single-line error, or `null`. */
   lastError: string | null;
   /** Voice names reported for `config.model`; `null` = not fetched (or server has no such endpoint). */

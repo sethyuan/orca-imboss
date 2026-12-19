@@ -254,7 +254,11 @@ function sessionTextSpeak(
 ): SpeakTarget | null {
   if (text.length > TTS_SPEAK_TEXT_MAX_CHARS) return null;
   if (speechTextForMessage("text", text) === null) return null;
-  return { key: `session:${employeeId}:${chatId}:${entryId}`, text };
+  return {
+    key: `session:${employeeId}:${chatId}:${entryId}`,
+    text,
+    employeeId,
+  };
 }
 
 /** Render one projected history entry. */

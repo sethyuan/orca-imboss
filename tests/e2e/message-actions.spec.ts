@@ -229,6 +229,18 @@ test("session transcript rows offer copy, reading and time; thinking/tool do not
   const session = app!;
   const { window } = session;
   const employeeId = await createEmployee(window, "Ada");
+  await window.evaluate(async (id: number) => {
+    const imb = (
+      window as unknown as {
+        imb: {
+          employees: {
+            update: (id: number, input: unknown) => Promise<unknown>;
+          };
+        };
+      }
+    ).imb;
+    await imb.employees.update(id, { voice: "vivian" });
+  }, employeeId);
   const chatId = await createDirectChat(window, employeeId);
   // Gives the conversation list row a title to click.
   await appendMessage(window, chatId, null, "kick off");
@@ -308,6 +320,10 @@ test("session transcript rows offer copy, reading and time; thinking/tool do not
   await expect.poll(() => clipboardTexts(window)).toEqual(["老板的问题"]);
   await userRow.getByRole("button", { name: "Read this message" }).click();
   await expect.poll(() => speechInputs()).toEqual(["老板的问题"]);
+  // Session rows read with the voice of the employee the session belongs to.
+  await expect
+    .poll(() => (mock?.speechRequests() ?? []).map((r) => r.body?.["voice"]))
+    .toEqual(["vivian"]);
   await expect(
     userRow.getByRole("button", { name: "Stop speaking" }),
   ).toBeVisible();

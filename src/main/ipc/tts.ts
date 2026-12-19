@@ -35,27 +35,45 @@ export function registerTtsHandlers(bind: Binder): void {
 
   bind("tts:refreshCatalog", () => tts.refreshCatalog());
 
-  bind("tts:preview", () => tts.preview());
+  bind("tts:preview", (_ctx, voice: unknown) => {
+    if (voice === undefined || voice === null) return tts.preview();
+    const value = assertString(voice, "voice").trim();
+    if (value.length === 0) {
+      throw new Error("voice must not be empty.");
+    }
+    if (value.length > TTS_MAX_VOICE_LENGTH) {
+      throw new Error("Voice name is too long.");
+    }
+    return tts.preview(value);
+  });
 
   bind("tts:speakMessage", (_ctx, messageId: unknown) =>
     tts.speakMessage(assertInteger(messageId, "message id")),
   );
 
-  bind("tts:speakText", (_ctx, text: unknown, speakKey: unknown) => {
-    const value = assertString(text, "text");
-    if (value.length > TTS_SPEAK_TEXT_MAX_CHARS) {
-      throw new Error(
-        `text must be at most ${TTS_SPEAK_TEXT_MAX_CHARS} characters.`,
-      );
-    }
-    const key = assertString(speakKey, "speak key");
-    if (key.length === 0 || key.length > TTS_SPEAK_KEY_MAX_LENGTH) {
-      throw new Error(
-        `speak key must be 1-${TTS_SPEAK_KEY_MAX_LENGTH} characters.`,
-      );
-    }
-    return tts.speakText(value, key);
-  });
+  bind(
+    "tts:speakText",
+    (_ctx, text: unknown, speakKey: unknown, employeeId: unknown) => {
+      const value = assertString(text, "text");
+      if (value.length > TTS_SPEAK_TEXT_MAX_CHARS) {
+        throw new Error(
+          `text must be at most ${TTS_SPEAK_TEXT_MAX_CHARS} characters.`,
+        );
+      }
+      const key = assertString(speakKey, "speak key");
+      if (key.length === 0 || key.length > TTS_SPEAK_KEY_MAX_LENGTH) {
+        throw new Error(
+          `speak key must be 1-${TTS_SPEAK_KEY_MAX_LENGTH} characters.`,
+        );
+      }
+      let speaker: number | null = null;
+      if (employeeId !== undefined && employeeId !== null) {
+        speaker = assertInteger(employeeId, "employee id");
+        if (speaker < 0) throw new Error("employee id must be non-negative.");
+      }
+      return tts.speakText(value, key, speaker);
+    },
+  );
 
   bind("tts:stop", () => {
     tts.stop();

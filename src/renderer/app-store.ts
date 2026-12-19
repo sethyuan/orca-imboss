@@ -286,16 +286,23 @@ export const appStore = proxy({
   /**
    * Read-aloud playback state, owned by `tts-player.ts`: the title bar's stop
    * button and the message meta-row "Read this message" toggle render from it.
-   * `rate` mirrors the stored speaking rate (applied at playback, never sent
-   * to the server).
+   * `configured` / `voices` / `catalogKey` mirror the TTS service state so the
+   * Employees screens can render the per-employee voice field; `rate` mirrors
+   * the stored speaking rate (applied at playback, never sent to the server).
    */
   tts: {
     /**
-     * The configuration can synthesise (baseUrl + model + usable voice), so the
+     * The configuration can synthesise (baseUrl + model + usable auth), so the
      * message meta row offers "Read this message" — independent of the
-     * "read aloud automatically" switch.
+     * "read aloud automatically" switch and of any single employee's voice.
      */
     canRead: false,
+    /** Service URL is a valid http(s) URL and the model is non-empty. */
+    configured: false,
+    /** Voices reported for the configured model; `null` = unknown. */
+    voices: null as string[] | null,
+    /** Identity of the catalog probe inputs; changes when a new probe is due. */
+    catalogKey: null as string | null,
     speaking: false,
     utteranceId: null as string | null,
     messageId: null as number | null,

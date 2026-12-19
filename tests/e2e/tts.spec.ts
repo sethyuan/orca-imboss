@@ -1,10 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import Database from "better-sqlite3";
 import { join } from "node:path";
 import { launchApp, type LaunchedApp } from "./helpers/app";
 import {
   appendMessage,
   createChat,
+  createEmployee,
   detailPane,
   listRows,
   thread,
@@ -62,6 +63,7 @@ interface TtsStateLike {
   hasKey: boolean;
   keyHint: string | null;
   ready: boolean;
+  configured: boolean;
   reason: string;
   lastError: string | null;
   voices: string[] | null;
@@ -368,7 +370,7 @@ test("fetching models and voices populates the pickers", async () => {
   expect(noVoices.voices).toBeNull();
 });
 
-test("a known voice list without a valid voice keeps it incomplete", async () => {
+test("a known voice list without a usable voice stays ready and blocks only that employee", async () => {
   const session = app!;
   const { window } = session;
   await configureTts(window, mock!.baseUrl, { voice: "" });
@@ -382,10 +384,66 @@ test("a known voice list without a valid voice keeps it incomplete", async () =>
   });
   const state = await readState(window);
   expect(state.voices).toEqual(["serena", "vivian"]);
-  expect(state.reason).toBe("incomplete");
+  // Voice is per employee now: an empty default voice no longer makes the
+  // global configuration incomplete.
+  expect(state.reason).toBe("ok");
+  expect(state.configured).toBe(true);
 
-  const fixed = await updateConfig(window, { voice: "vivian" });
-  expect(fixed.reason).toBe("ok");
+  const chatId = await createChat(window, "TTS voice");
+  const reportId = seedMessage(session.dataRoot, {
+    chatId,
+    kind: "report",
+    content: "这条消息的发送者还没有自己的音色。",
+  });
+  const refused = await window.evaluate(async (id: number) => {
+    const imb = (
+      window as unknown as {
+        imb: {
+          tts: {
+            speakMessage: (
+              m: number,
+            ) => Promise<{ ok: boolean; error?: string }>;
+          };
+        };
+      }
+    ).imb;
+    return await imb.tts.speakMessage(id);
+  }, reportId);
+  expect(refused.ok).toBe(false);
+  expect(refused.error).toContain("Pick a voice");
+  expect(mock!.speechRequests()).toHaveLength(0);
+
+  // Giving the assistant (the sender, id 0) its own voice makes the very same
+  // message readable, synthesised with that voice.
+  await window.evaluate(async () => {
+    const imb = (
+      window as unknown as {
+        imb: {
+          employees: {
+            update: (id: number, input: unknown) => Promise<unknown>;
+          };
+        };
+      }
+    ).imb;
+    await imb.employees.update(0, { voice: "vivian" });
+  });
+  const allowed = await window.evaluate(async (id: number) => {
+    const imb = (
+      window as unknown as {
+        imb: {
+          tts: {
+            speakMessage: (
+              m: number,
+            ) => Promise<{ ok: boolean; error?: string }>;
+          };
+        };
+      }
+    ).imb;
+    return await imb.tts.speakMessage(id);
+  }, reportId);
+  expect(allowed.ok).toBe(true);
+  await expect.poll(() => mock!.speechRequests().length).toBe(1);
+  expect(mock!.speechRequests()[0]!.body?.["voice"]).toBe("vivian");
 });
 
 test("the key stays masked over IPC and may be omitted from requests", async () => {
@@ -1075,6 +1133,112 @@ test("a stalled reading times out with a notice, clears the stop button and can 
   await expect(window.locator(".imb-titlebar-tts")).toHaveCount(0);
 });
 
+test("the per-employee voice field appears only once the speech URL and model are configured", async () => {
+  const session = app!;
+  const { window } = session;
+  const name = "Voice Ada";
+  const employeeId = await createEmployee(window, name);
+  await session.reload();
+
+  const nav = window.getByRole("navigation", { name: "Modules" });
+  await nav.getByRole("button", { name: "Employees" }).click();
+  await listRows(window).filter({ hasText: name }).first().click();
+  const pane = detailPane(window);
+  const voiceLabel = pane.getByText("Speaking voice", { exact: true });
+  await expect(voiceLabel).toHaveCount(0);
+
+  // The service URL alone is not enough: the model is still missing.
+  await updateConfig(window, { baseUrl: mock!.baseUrl, model: "", voice: "" });
+  await expect(voiceLabel).toHaveCount(0);
+
+  // URL + model: the field shows and the background probe fills the list.
+  await updateConfig(window, {
+    baseUrl: mock!.baseUrl,
+    model: "mock-tts",
+    voice: "",
+  });
+  await expect(voiceLabel).toBeVisible();
+  const voiceSelect = pane.locator(`#emp-voice-${employeeId}`);
+  await expect(voiceSelect).toHaveAttribute("role", "combobox");
+  await voiceSelect.click();
+  await window.getByRole("option", { name: "vivian", exact: true }).click();
+  await expect
+    .poll(
+      async () =>
+        await window.evaluate(async (id: number) => {
+          const imb = (
+            window as unknown as {
+              imb: {
+                employees: {
+                  list: () => Promise<Array<{ id: number; voice: string }>>;
+                };
+              };
+            }
+          ).imb;
+          return (await imb.employees.list()).find(
+            (employee) => employee.id === id,
+          )?.voice;
+        }, employeeId),
+    )
+    .toBe("vivian");
+});
+
+test("the recruit dialog offers the per-employee voice field once the speech service is configured", async () => {
+  const session = app!;
+  const { window } = session;
+  const nav = window.getByRole("navigation", { name: "Modules" });
+  await nav.getByRole("button", { name: "Employees" }).click();
+  const openRecruit = async (): Promise<Locator> => {
+    await window.getByRole("button", { name: "Recruit", exact: true }).click();
+    await window.getByRole("menuitem", { name: "New employee…" }).click();
+    const dialog = window.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    return dialog;
+  };
+
+  // Unconfigured: the dialog has no voice field.
+  const firstDialog = await openRecruit();
+  await expect(
+    firstDialog.getByText("Speaking voice", { exact: true }),
+  ).toHaveCount(0);
+  await firstDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(firstDialog).toHaveCount(0);
+
+  await configureTts(window, mock!.baseUrl);
+  const dialog = await openRecruit();
+  await expect(
+    dialog.getByText("Speaking voice", { exact: true }),
+  ).toBeVisible();
+  const voiceSelect = dialog.locator("#emp-voice-new-0");
+  await expect(voiceSelect).toHaveAttribute("role", "combobox");
+  await dialog.getByRole("textbox").first().fill("Voice Recruit");
+  await voiceSelect.click();
+  await window.getByRole("option", { name: "vivian", exact: true }).click();
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect
+    .poll(
+      async () =>
+        await window.evaluate(async () => {
+          const imb = (
+            window as unknown as {
+              imb: {
+                employees: {
+                  list: () => Promise<Array<{ name: string; voice: string }>>;
+                };
+              };
+            }
+          ).imb;
+          return (
+            (await imb.employees.list()).find(
+              (employee) => employee.name === "Voice Recruit",
+            )?.voice ?? null
+          );
+        }),
+    )
+    .toBe("vivian");
+});
+
 test("a reading that overruns its total budget stops with its own notice", async () => {
   await app!.close();
   app = await launchApp({
@@ -1108,4 +1272,71 @@ test("a reading that overruns its total budget stops with its own notice", async
   );
   expect(await window.locator(".imb-titlebar-tts").count()).toBe(0);
   expect((await ttsPlays(window)).length).toBeGreaterThanOrEqual(1);
+});
+
+test("changing the voice of the employee being read stops that reading, other edits do not", async () => {
+  const session = app!;
+  const { window } = session;
+  const employeeId = await createEmployee(window, "Voice Reader");
+  const chatId = await createChat(window, "TTS voice change");
+  const reportId = seedMessage(session.dataRoot, {
+    chatId,
+    kind: "report",
+    senderEmployeeId: employeeId,
+    content: "这条消息正在使用该员工的音色朗读。",
+  });
+  await configureTts(window, mock!.baseUrl, { enabled: false });
+  await window.evaluate(
+    async (input: { employeeId: number; messageId: number }) => {
+      const imb = (
+        window as unknown as {
+          imb: {
+            employees: {
+              update: (id: number, patch: unknown) => Promise<unknown>;
+            };
+            tts: { speakMessage: (messageId: number) => Promise<unknown> };
+          };
+        }
+      ).imb;
+      await imb.employees.update(input.employeeId, { voice: "vivian" });
+      await imb.tts.speakMessage(input.messageId);
+    },
+    { employeeId, messageId: reportId },
+  );
+  await expect(window.locator(".imb-titlebar-tts")).toHaveCount(1);
+  await expect.poll(() => mock!.speechRequests().length).toBe(1);
+  expect(mock!.speechRequests()[0]!.body?.["voice"]).toBe("vivian");
+
+  // Another field on the same employee must not cut the reading short.
+  await window.evaluate(async (id: number) => {
+    const imb = (
+      window as unknown as {
+        imb: {
+          employees: {
+            update: (id: number, patch: unknown) => Promise<unknown>;
+          };
+        };
+      }
+    ).imb;
+    await imb.employees.update(id, { role: "Researcher II" });
+  }, employeeId);
+  await sleep(200);
+  expect(await window.locator(".imb-titlebar-tts").count()).toBe(1);
+
+  // Changing that employee's voice stops the current reading at once.
+  await window.evaluate(async (id: number) => {
+    const imb = (
+      window as unknown as {
+        imb: {
+          employees: {
+            update: (id: number, patch: unknown) => Promise<unknown>;
+          };
+        };
+      }
+    ).imb;
+    await imb.employees.update(id, { voice: "serena" });
+  }, employeeId);
+  await expect(window.locator(".imb-titlebar-tts")).toHaveCount(0);
+  await sleep(150);
+  expect(mock!.speechRequests().length).toBe(1);
 });

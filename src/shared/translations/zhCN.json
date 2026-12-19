@@ -479,8 +479,6 @@
   "Paste the authorization code first.": "请先粘贴授权码。",
   "Pending": "未开始",
   "Pick a common project from the composer's attach menu to attach its folder and add its tags to the conversation in one click.": "在输入框的附件菜单里选择常用项目，即可一键附加其文件夹并给对话打上对应标签。",
-  "Pick a voice — without one the service rejects requests.": "请选择一个音色——不选音色服务端会拒绝请求。",
-  "Pick a voice": "请选择音色",
   "Pin": "置顶",
   "Pink": "日落粉",
   "Please answer at least one question first.": "请先回答至少一个问题。",
@@ -768,7 +766,6 @@
   "Version": "版本号",
   "View employee details": "查看员工详情",
   "View official docs": "查看官方文档",
-  "Voice reported by the service for the selected model.": "服务端为所选模型提供的音色。",
   "Voice": "语音",
   "Waiting for authorization in the browser…": "正在等待你在浏览器里确认登录…",
   "Waiting for the boss to decide…": "等待老板拍板",
@@ -795,5 +792,10 @@
   "You're up to date.": "已是最新版本。",
   "You": "你",
   "Your comment. Shift+Enter for new line.": "您的评论。Shift+Enter 换行。",
-  "Zoom": "缩放"
+  "Zoom": "缩放",
+  "Default voice": "默认音色",
+  "Default voice for employees that do not set their own.": "未单独设置音色的员工使用的默认音色。",
+  "The default voice is empty or not offered by the service; employees that rely on it will not be read aloud.": "默认音色为空或不在服务端列表中，依赖它的员工将不会被朗读。",
+  "This voice is not offered by the current speech model; pick another one.": "当前语音模型不提供这个音色，请重新选择。",
+  "Voice used when this employee's messages are read aloud. Unset uses the default voice.": "朗读该员工消息时使用的音色；不设置则使用默认音色。"
 }

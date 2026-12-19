@@ -419,15 +419,17 @@ GET /api/v1/chats/{id}/messages?after=<last message id you saw>.
 
 POST /api/v1/tts/speech with { "text": "...", "format"?: "mp3" | "wav",
 "voice"?: "..." } returns the audio itself (Content-Type audio/mpeg or
-audio/wav, audio bytes in the body). It uses the read-aloud voice configured in
-Settings > Voice: text up to 4000 characters, audio up to 8 MiB, 2 concurrent
-syntheses (429 beyond), 409 when read-aloud is not configured, 502
-(tts_upstream_error) when the speech service fails. Optional voice must be one
-of the configured model's voices; GET /api/v1/tts/status reports the cached
-models/voices, the configured model/voice/format and rate (playback speed only
-— set audio.playbackRate = rate and audio.preservesPitch = true), and
-POST /api/v1/tts/refresh probes the service for its catalog. The API cannot
-change the speech settings or the key, and never speaks on the user's
+audio/wav, audio bytes in the body). It uses the default read-aloud voice
+configured in Settings > Voice (employees can override it for in-app reading,
+the API always uses the default unless voice is passed): text up to 4000
+characters, audio up to 8 MiB, 2 concurrent syntheses (429 beyond), 409 when
+read-aloud is not configured or the default voice cannot be used for the
+model, 502 (tts_upstream_error) when the speech service fails. Optional voice
+must be one of the configured model's voices; GET /api/v1/tts/status reports
+the cached models/voices, the configured model/voice/format and rate (playback
+speed only — set audio.playbackRate = rate and audio.preservesPitch = true),
+and POST /api/v1/tts/refresh probes the service for its catalog. The API
+cannot change the speech settings or the key, and never speaks on the user's
 speakers: the page plays the returned audio itself:
 
     const res = await fetch(api + "/api/v1/tts/speech", {

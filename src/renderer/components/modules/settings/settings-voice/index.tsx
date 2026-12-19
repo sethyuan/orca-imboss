@@ -382,17 +382,18 @@ export function SettingsVoice(): React.JSX.Element {
         </Field>
 
         <Field
-          label={t("Speaking voice")}
+          label={t("Default voice")}
           hint={
             hasVoiceList
               ? missingVoice
-                ? t("Pick a voice — without one the service rejects requests.")
-                : t("Voice reported by the service for the selected model.")
+                ? t(
+                    "The default voice is empty or not offered by the service; employees that rely on it will not be read aloud.",
+                  )
+                : t("Default voice for employees that do not set their own.")
               : t(
                   "The service did not report a voice list; type a voice name, or leave it empty for the server default.",
                 )
           }
-          error={hasVoiceList && missingVoice ? t("Pick a voice") : undefined}
         >
           <div className="imb-voice-row">
             {hasVoiceList ? (

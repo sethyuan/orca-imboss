@@ -14,6 +14,11 @@ export interface Employee {
   /** Per-employee thinking strength; null = follow the global default. */
   thinkingLevel: ThinkingLevel | null;
   /**
+   * Per-employee read-aloud voice name; empty = inherit the default voice
+   * (`app.tts.config.voice`).
+   */
+  voice: string;
+  /**
    * Absolute on-disk avatar path (null when none). The renderer turns this into
    * an `imb-file:` URL for display; main never reads the bytes.
    */
@@ -40,6 +45,8 @@ export interface EmployeeInput {
   skills?: string[];
   modelId?: string | null;
   thinkingLevel?: ThinkingLevel | null;
+  /** Read-aloud voice name; empty clears it (inherit the default voice). */
+  voice?: string;
 }
 
 export interface EmployeeRow {
@@ -51,6 +58,7 @@ export interface EmployeeRow {
   skills: string;
   model_id: string | null;
   thinking_level: string | null;
+  voice: string | null;
   avatar: string | null;
   disabled: number;
 }
