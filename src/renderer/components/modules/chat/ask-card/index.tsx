@@ -4,6 +4,7 @@ import { t } from "@shared/l10n";
 import type { Message } from "@shared/types";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cls } from "reactutils";
+import type { SpeakTarget } from "../../../../tts-player";
 import {
   clearAskDraft,
   pruneAskDraft,
@@ -61,8 +62,8 @@ export interface AskCardProps {
   resolveMention?: (id: number) => string | null;
   /** Exact send time, revealed on hover at the card's bottom-right corner. */
   timeLabel?: string | null;
-  /** Row id when the card offers "Read this message" (see `chat/speech-source.ts`). */
-  speakMessageId?: number | null;
+  /** Reading target when the card offers "Read this message" (see `chat/speech-source.ts`). */
+  speak?: SpeakTarget | null;
 }
 
 interface AskQuestion {
@@ -96,7 +97,7 @@ export function AskCard({
   onAvatarClick,
   resolveMention,
   timeLabel,
-  speakMessageId,
+  speak,
 }: AskCardProps): React.JSX.Element {
   const self = message.senderEmployeeId === null;
   // Memoised so the question set keeps its identity across re-renders (the
@@ -662,7 +663,7 @@ export function AskCard({
         {!readonly && error !== null && (
           <div className="imb-ask-error">{error}</div>
         )}
-        <MessageTime label={timeLabel} speakMessageId={speakMessageId} />
+        <MessageTime label={timeLabel} speak={speak} />
       </div>
     </div>
   );

@@ -148,6 +148,7 @@ function projectEntries(
   const toolIndex = new Map<string, number>();
 
   for (const entry of entries) {
+    const createdAt = parseEntryCreatedAt(entry.timestamp);
     if (entry.type === "compaction") {
       if (entry.summary.length > 0) {
         out.push({ kind: "compaction", id: entry.id, summary: entry.summary });
@@ -218,6 +219,7 @@ function projectEntries(
         out.push({
           kind: "user",
           id: entry.id,
+          ...(createdAt !== undefined ? { createdAt } : {}),
           text,
           ...(attachments.length > 0 ? { attachments } : {}),
           ...(comments.length > 0
@@ -227,7 +229,7 @@ function projectEntries(
         break;
       }
       case "assistant":
-        projectAssistant(entry.id, message.content, out, toolIndex);
+        projectAssistant(entry.id, createdAt, message.content, out, toolIndex);
         break;
       case "toolResult":
         applyToolResult(
@@ -248,23 +250,38 @@ function projectEntries(
   return out;
 }
 
+/** Pi entry timestamp (ISO string) → UNIX seconds, or `undefined` when unreadable. */
+function parseEntryCreatedAt(timestamp: unknown): number | undefined {
+  if (typeof timestamp !== "string") return undefined;
+  const ms = Date.parse(timestamp);
+  if (!Number.isFinite(ms)) return undefined;
+  const secs = Math.floor(ms / 1000);
+  return Number.isSafeInteger(secs) && secs > 0 ? secs : undefined;
+}
+
 /** Append one block per assistant content block, preserving order. */
 function projectAssistant(
   entryId: string,
+  createdAt: number | undefined,
   content: unknown,
   out: AgentSessionViewEntry[],
   toolIndex: Map<string, number>,
 ): void {
   if (typeof content === "string") {
     if (content.length > 0) {
-      out.push({ kind: "text", id: entryId, text: content });
+      out.push({
+        kind: "text",
+        id: entryId,
+        ...(createdAt !== undefined ? { createdAt } : {}),
+        text: content,
+      });
     }
     return;
   }
   if (!Array.isArray(content)) return;
 
   content.forEach((raw, index) => {
-    const block = projectAssistantBlock(entryId, raw, index);
+    const block = projectAssistantBlock(entryId, raw, index, createdAt);
     if (block === null) return;
     if (block.kind === "tool") {
       // Resolved later by the matching toolResult (see `applyToolResult`).
@@ -334,6 +351,7 @@ function projectAssistantBlock(
   entryId: string,
   block: unknown,
   index: number,
+  createdAt?: number,
 ): AgentSessionLiveBlockEntry | null {
   if (block === null || typeof block !== "object") return null;
   const b = block as {
@@ -345,7 +363,12 @@ function projectAssistantBlock(
     arguments?: unknown;
   };
   if (b.type === "text" && typeof b.text === "string" && b.text.length > 0) {
-    return { kind: "text", id: `${entryId}:t${index}`, text: b.text };
+    return {
+      kind: "text",
+      id: `${entryId}:t${index}`,
+      ...(createdAt !== undefined ? { createdAt } : {}),
+      text: b.text,
+    };
   }
   if (
     b.type === "thinking" &&

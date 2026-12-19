@@ -178,6 +178,7 @@ export function handleAppended(
       text: spoken,
       source: "auto",
       messageId: message.id,
+      speakKey: null,
       chatId: message.chatId,
       chatTitle: chat.title,
       config,
@@ -341,6 +342,7 @@ export async function preview(): Promise<TtsSpeakResult> {
     text: ttsPreviewText(getResolvedLocale()),
     source: "preview",
     messageId: null,
+    speakKey: null,
     chatId: null,
     chatTitle: null,
     config,
@@ -351,10 +353,43 @@ export async function preview(): Promise<TtsSpeakResult> {
 export async function speakMessage(messageId: number): Promise<TtsSpeakResult> {
   const message = getMessageById(messageId);
   if (message === null) return { ok: false, error: "Message not found." };
+  const chat = dbChats.getChat(message.chatId);
+  return startManualReading(
+    speechTextForMessage(message.kind, message.content),
+    {
+      messageId: message.id,
+      speakKey: null,
+      chatId: message.chatId,
+      chatTitle: chat?.title ?? null,
+    },
+  );
+}
+
+/** Manual reading of a session row's raw Markdown/text (no `messages` row). */
+export async function speakText(
+  text: string,
+  speakKey: string,
+): Promise<TtsSpeakResult> {
+  return startManualReading(speechTextForMessage("text", text), {
+    messageId: null,
+    speakKey,
+    chatId: null,
+    chatTitle: null,
+  });
+}
+
+function startManualReading(
+  text: string | null,
+  target: {
+    messageId: number | null;
+    speakKey: string | null;
+    chatId: number | null;
+    chatTitle: string | null;
+  },
+): TtsSpeakResult {
   const config = getTtsConfig();
   const problem = availabilityProblem(config);
   if (problem !== null) return { ok: false, error: problem };
-  const text = speechTextForMessage(message.kind, message.content);
   if (text === null) {
     return { ok: false, error: "This message has nothing to read aloud." };
   }
@@ -362,13 +397,10 @@ export async function speakMessage(messageId: number): Promise<TtsSpeakResult> {
   if (spoken.length === 0) {
     return { ok: false, error: "This message has nothing to read aloud." };
   }
-  const chat = dbChats.getChat(message.chatId);
   void runUtterance({
     text: spoken,
     source: "manual",
-    messageId: message.id,
-    chatId: message.chatId,
-    chatTitle: chat?.title ?? null,
+    ...target,
     config,
   });
   return { ok: true };
@@ -382,6 +414,7 @@ interface UtteranceJob {
   text: string;
   source: TtsUtteranceSource;
   messageId: number | null;
+  speakKey: string | null;
   chatId: number | null;
   chatTitle: string | null;
   config: TtsConfig;
@@ -455,6 +488,7 @@ async function runUtterance(job: UtteranceJob): Promise<void> {
     utteranceId,
     source: job.source,
     messageId: job.messageId,
+    speakKey: job.speakKey,
     chatId: job.chatId,
     chatTitle: job.chatTitle,
     sentences: sentences.length,

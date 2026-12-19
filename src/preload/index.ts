@@ -923,6 +923,12 @@ const api = {
         "tts:speakMessage",
         messageId,
       ) as Promise<TtsSpeakResult>,
+    speakText: (text: string, speakKey: string) =>
+      ipcRenderer.invoke(
+        "tts:speakText",
+        text,
+        speakKey,
+      ) as Promise<TtsSpeakResult>,
     stop: () => ipcRenderer.invoke("tts:stop") as Promise<void>,
     onStarted: (cb: (event: TtsStartedEvent) => void) =>
       on<TtsStartedEvent>("tts:started", cb),

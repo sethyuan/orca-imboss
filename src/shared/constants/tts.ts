@@ -24,6 +24,17 @@ export const TTS_MAX_CHARS_DEFAULT = 800;
 export const TTS_MANUAL_MAX_CHARS = 20_000;
 
 /**
+ * Longest raw text accepted by `tts:speakText` before Markdown is stripped.
+ * The renderer may send a whole session message, so the cap protects the main
+ * process from doing regex work over an unbounded payload; the spoken text is
+ * still capped at `TTS_MANUAL_MAX_CHARS`.
+ */
+export const TTS_SPEAK_TEXT_MAX_CHARS = 200_000;
+
+/** Longest renderer-chosen key identifying one session text row. */
+export const TTS_SPEAK_KEY_MAX_LENGTH = 512;
+
+/**
  * Longest sentence sent in one synthesis request. Local oMLX has a memory wall
  * on long single-shot input (2100 chars peaked at 29GB and halved throughput),
  * so text is always split and sent sentence by sentence.

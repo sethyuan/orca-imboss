@@ -14,8 +14,8 @@ const MARKDOWN_KINDS: ReadonlySet<string> = new Set(["text", "report"]);
  * clipboard, or `null` when this row gets no such action.
  *
  * Rules (boss-approved):
- * - **Root chat only.** `readonly` marks the read-only group-chat mirror; the
- *   interactive root chat is the only view that offers the action.
+ * - **Every chat view** that renders the row offers the action (root chat, task
+ *   group and session transcript alike); it is not limited to the root chat.
  * - **Both sides of the conversation.** The boss asked for the assistant's
  *   messages first and then for their own: prose is prose, whoever wrote it, and
  *   a long prompt is exactly as worth reusing as a long answer. So the sender is
@@ -29,11 +29,7 @@ const MARKDOWN_KINDS: ReadonlySet<string> = new Set(["text", "report"]);
  * serialized, flattened or re-resolved here — the renderer is allowed to
  * display names where the source has ids, but a copy must not invent text.
  */
-export function markdownCopySource(
-  message: Message,
-  readonly: boolean,
-): string | null {
-  if (readonly) return null;
+export function markdownCopySource(message: Message): string | null {
   if (!MARKDOWN_KINDS.has(message.kind)) return null;
   if (typeof message.content !== "string") return null;
   return message.content.trim().length > 0 ? message.content : null;

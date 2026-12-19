@@ -75,8 +75,8 @@ export const MessageItem = memo(function MessageItem({
   // Exact send time, revealed on hover by every kind except the transient ack.
   const timeLabel = formatMessageTime(message.createdAt, locale);
   // "Read this message": same slot and gating style as Copy as Markdown.
-  const speakMessageId =
-    speechSource(message, readonly) !== null ? message.id : null;
+  const speak =
+    speechSource(message) !== null ? { messageId: message.id } : null;
 
   switch (message.kind) {
     case "ask":
@@ -89,7 +89,7 @@ export const MessageItem = memo(function MessageItem({
           onAvatarClick={openSession}
           resolveMention={mentions.resolveMention}
           timeLabel={timeLabel}
-          speakMessageId={speakMessageId}
+          speak={speak}
         />
       );
     case "answer":
@@ -179,10 +179,10 @@ export const MessageItem = memo(function MessageItem({
           resolveMention={mentions.resolveMention}
           onMentionClick={mentions.onMentionClick}
           timeLabel={timeLabel}
-          // Copy-as-Markdown: prose in the interactive (root) chat, either
-          // side of the conversation — see `chat/copy-markdown.ts`.
-          copyMarkdown={markdownCopySource(message, readonly)}
-          speakMessageId={speakMessageId}
+          // Copy-as-Markdown: prose in any chat view, either side of the
+          // conversation — see `chat/copy-markdown.ts`.
+          copyText={markdownCopySource(message)}
+          speak={speak}
           avatar={
             <EmployeeAvatar
               employeeId={message.senderEmployeeId}

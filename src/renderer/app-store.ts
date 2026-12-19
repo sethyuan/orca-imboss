@@ -299,6 +299,8 @@ export const appStore = proxy({
     speaking: false,
     utteranceId: null as string | null,
     messageId: null as number | null,
+    /** Target key of a manual session-text reading (`tts:speakText`). */
+    speakKey: null as string | null,
     chatId: null as number | null,
     chatTitle: null as string | null,
     source: null as TtsUtteranceSource | null,

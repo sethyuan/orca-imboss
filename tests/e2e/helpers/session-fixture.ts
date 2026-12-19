@@ -26,6 +26,8 @@ export type SessionMessageSpec =
       role: "user" | "assistant";
       /** Concatenated `text` blocks of the message (what the projection reads). */
       text?: string;
+      /** Optional reasoning block, projected as a thinking block. */
+      thinking?: string;
       /**
        * One tool call the assistant message carries (projected as a tool row,
        * or — for `imb_ask` — as the question card, once its result names the
@@ -60,6 +62,9 @@ function messageOf(spec: SessionMessageSpec, at: number): unknown {
     };
   }
   const content: unknown[] = [];
+  if (spec.thinking !== undefined && spec.thinking.length > 0) {
+    content.push({ type: "thinking", thinking: spec.thinking });
+  }
   if (spec.text !== undefined && spec.text.length > 0) {
     content.push({ type: "text", text: spec.text });
   }

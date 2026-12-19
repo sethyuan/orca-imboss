@@ -1,6 +1,7 @@
 import { isAttachmentOnlyBlurb } from "@shared/attachment-blurb";
 import type { MessageAttachment, MessageComment } from "@shared/types";
 import { cls } from "reactutils";
+import type { SpeakTarget } from "../../../../tts-player";
 import { Markdown } from "../../../markdown";
 import { CommentCards } from "../comment-card";
 import {
@@ -42,17 +43,17 @@ export interface MessageBubbleProps {
    */
   timeLabel?: string | null;
   /**
-   * Raw Markdown source to offer behind the "Copy as Markdown" button beside
+   * Raw source text to offer behind the "Copy as Markdown" button beside
    * the time tag. `null`/undefined/blank renders no button. Deciding *whether*
    * a row qualifies lives in `message-item` (`chat/copy-markdown.ts`).
    */
-  copyMarkdown?: string | null;
+  copyText?: string | null;
   /**
-   * Row id when this message offers "Read this message" (decided in
+   * Reading target when this message offers "Read this message" (decided in
    * `message-item` via `chat/speech-source.ts`); `null`/undefined renders no
    * button.
    */
-  speakMessageId?: number | null;
+  speak?: SpeakTarget | null;
 }
 
 /**
@@ -71,8 +72,8 @@ export function MessageBubble({
   resolveMention,
   onMentionClick,
   timeLabel,
-  copyMarkdown,
-  speakMessageId,
+  copyText,
+  speak,
 }: MessageBubbleProps): React.JSX.Element {
   const attachmentView = useMessageAttachments({
     messageId,
@@ -114,11 +115,7 @@ export function MessageBubble({
           ) : (
             <span className="imb-bubble-text">{body}</span>
           ))}
-        <MessageTime
-          label={timeLabel}
-          copyMarkdown={copyMarkdown}
-          speakMessageId={speakMessageId}
-        />
+        <MessageTime label={timeLabel} copyText={copyText} speak={speak} />
       </div>
     </div>
   );

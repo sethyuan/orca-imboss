@@ -2,6 +2,8 @@ import { API_TTS_MAX_TEXT_CHARS } from "@shared/constants/api-server";
 import {
   TTS_MAX_API_KEY_LENGTH,
   TTS_MAX_VOICE_LENGTH,
+  TTS_SPEAK_KEY_MAX_LENGTH,
+  TTS_SPEAK_TEXT_MAX_CHARS,
 } from "@shared/constants/tts";
 import type { TtsAudioFormat } from "@shared/types";
 import { parseTtsConfigPatch } from "../tts/config";
@@ -38,6 +40,22 @@ export function registerTtsHandlers(bind: Binder): void {
   bind("tts:speakMessage", (_ctx, messageId: unknown) =>
     tts.speakMessage(assertInteger(messageId, "message id")),
   );
+
+  bind("tts:speakText", (_ctx, text: unknown, speakKey: unknown) => {
+    const value = assertString(text, "text");
+    if (value.length > TTS_SPEAK_TEXT_MAX_CHARS) {
+      throw new Error(
+        `text must be at most ${TTS_SPEAK_TEXT_MAX_CHARS} characters.`,
+      );
+    }
+    const key = assertString(speakKey, "speak key");
+    if (key.length === 0 || key.length > TTS_SPEAK_KEY_MAX_LENGTH) {
+      throw new Error(
+        `speak key must be 1-${TTS_SPEAK_KEY_MAX_LENGTH} characters.`,
+      );
+    }
+    return tts.speakText(value, key);
+  });
 
   bind("tts:stop", () => {
     tts.stop();

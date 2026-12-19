@@ -70,6 +70,12 @@ export interface TtsStartedEvent {
   utteranceId: string;
   source: TtsUtteranceSource;
   messageId: number | null;
+  /**
+   * Renderer-chosen key of a session text reading (`tts:speakText`); `null`
+   * for message-backed / automatic / preview utterances, which are addressed
+   * by `messageId`.
+   */
+  speakKey?: string | null;
   chatId: number | null;
   chatTitle: string | null;
   /** How many sentences are about to be synthesised (≥ 1). */

@@ -1,12 +1,16 @@
 import { isAttachmentOnlyBlurb } from "@shared/attachment-blurb";
+import { TTS_SPEAK_TEXT_MAX_CHARS } from "@shared/constants/tts";
 import { t } from "@shared/l10n";
+import { speechTextForMessage } from "@shared/tts-text";
 import type { AgentSessionViewEntry } from "@shared/types";
 import { useCallback, useEffect, useState } from "react";
 import { cls } from "reactutils";
 import { appStore, useApp } from "../../../../app-store";
 import type { CommentSurface } from "../../../../comment-draft";
 import { AskCard } from "../../chat/ask-card";
+import { MessageTime } from "../../chat/message-time";
 import { formatMessageTime } from "../../chat/relative-time";
+import { speechSource } from "../../chat/speech-source";
 import { IconButton } from "../../../icon-button";
 import { IconChevronDown, IconChevronUp } from "../../../icons";
 import { Markdown } from "../../../markdown";
@@ -30,6 +34,7 @@ import type {
   LiveBlock,
   SessionView,
 } from "./use-session-view";
+import type { SpeakTarget } from "../../../../tts-player";
 
 /**
  * Wording of a row's one-shot report (see `PendingFeedback`).
@@ -230,6 +235,28 @@ export function SessionThread({
   );
 }
 
+/** UNIX seconds from the projection → the exact-time label, or `null` when absent/invalid. */
+function sessionTimeLabel(
+  createdAt: number | undefined,
+  locale: string,
+): string | null {
+  if (createdAt === undefined || !Number.isFinite(createdAt)) return null;
+  const label = formatMessageTime(createdAt, locale);
+  return label.length > 0 ? label : null;
+}
+
+/** Reading target of one session text row (user prompt or assistant text). */
+function sessionTextSpeak(
+  employeeId: number,
+  chatId: number,
+  entryId: string,
+  text: string,
+): SpeakTarget | null {
+  if (text.length > TTS_SPEAK_TEXT_MAX_CHARS) return null;
+  if (speechTextForMessage("text", text) === null) return null;
+  return { key: `session:${employeeId}:${chatId}:${entryId}`, text };
+}
+
 /** Render one projected history entry. */
 function SessionEntry({
   entry,
@@ -274,11 +301,21 @@ function SessionEntry({
           onAnswered={onAskAnswered}
           resolveMention={resolveMention}
           timeLabel={formatMessageTime(entry.ask.createdAt, locale)}
+          speak={
+            speechSource(entry.ask) !== null
+              ? { messageId: entry.ask.id }
+              : null
+          }
         />
       );
     case "user":
       return (
-        <SessionUserRow entry={entry} employeeId={employeeId} chatId={chatId} />
+        <SessionUserRow
+          entry={entry}
+          employeeId={employeeId}
+          chatId={chatId}
+          locale={locale}
+        />
       );
     case "text":
       return (
@@ -288,6 +325,11 @@ function SessionEntry({
           data-commentable="1"
         >
           <Markdown content={entry.text} resolveMention={resolveMention} />
+          <MessageTime
+            label={sessionTimeLabel(entry.createdAt, locale)}
+            copyText={entry.text}
+            speak={sessionTextSpeak(employeeId, chatId, entry.id, entry.text)}
+          />
         </div>
       );
     case "thinking":
@@ -342,10 +384,12 @@ function SessionUserRow({
   entry,
   employeeId,
   chatId,
+  locale,
 }: {
   entry: Extract<AgentSessionViewEntry, { kind: "user" }>;
   employeeId: number;
   chatId: number;
+  locale: string;
 }): React.JSX.Element {
   const [revealError, setRevealError] = useState<string | null>(null);
   const attachments = entry.attachments ?? [];
@@ -402,6 +446,15 @@ function SessionUserRow({
         comments={entry.comments ?? []}
         carrier={{ kind: "entry", entryId: entry.id }}
         surface="session"
+      />
+      <MessageTime
+        label={sessionTimeLabel(entry.createdAt, locale)}
+        copyText={body}
+        speak={
+          body.length > 0
+            ? sessionTextSpeak(employeeId, chatId, entry.id, body)
+            : null
+        }
       />
       {body.length > 0 && <div className="imb-session-user-text">{body}</div>}
       {revealError !== null && (

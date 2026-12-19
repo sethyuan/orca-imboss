@@ -1,13 +1,13 @@
 /*
- * Bottom-right meta row of a message: [copy-as-Markdown button] [exact send
- * time]. The row itself only positions the two chips: it straddles the host
- * bubble/card's bottom-right corner, so it covers just the host's own padding
- * (never the last line of text) and needs no reserved space. The host (bubble or
- * card container) must be `position: relative`.
+ * Bottom-right meta row of a message: [read] [copy-as-Markdown button] [exact send
+ * time]. The row itself only positions the chips: it straddles the host
+ * bubble/card/session-row's bottom-right corner, so it covers just the host's own
+ * padding (never the last line of text) and needs no reserved space. The host
+ * (bubble, card container or session row) must be `position: relative`.
  *
  * Right-anchored with the time tag as the last child keeps the time tag exactly
- * where it has always been; the copy button grows leftwards, i.e. it sits
- * "next to" the time label without any measuring or width math.
+ * where it has always been; the buttons grow leftwards, i.e. they sit "next to"
+ * the time label without any measuring or width math.
  *
  * No `z-index` here: it would silently change stamping for every host. The one
  * place that needs to be lifted (the progress-group deck) does so explicitly in
@@ -21,6 +21,33 @@
   align-items: center;
   gap: var(--imb-space-1);
   user-select: none;
+}
+
+/*
+ * The meta row is right-anchored and grows leftwards; a bubble narrower than
+ * the row would let it spill past the thread's left clip (over the adjacent
+ * list pane) and make the buttons unclickable. Keep the hosts at least as wide
+ * as the row they carry: time only, copy+time, and reading+copy+time.
+ */
+.imb-bubble:has(.imb-msg-meta),
+.imb-session-user:has(.imb-msg-meta),
+.imb-session-text:has(.imb-msg-meta) {
+  min-width: 128px;
+}
+
+.imb-bubble:has(.imb-msg-copy):not(:has(.imb-msg-speak)),
+.imb-session-user:has(.imb-msg-copy):not(:has(.imb-msg-speak)),
+.imb-session-text:has(.imb-msg-copy):not(:has(.imb-msg-speak)),
+.imb-bubble:has(.imb-msg-speak):not(:has(.imb-msg-copy)),
+.imb-session-user:has(.imb-msg-speak):not(:has(.imb-msg-copy)),
+.imb-session-text:has(.imb-msg-speak):not(:has(.imb-msg-copy)) {
+  min-width: 148px;
+}
+
+.imb-bubble:has(.imb-msg-copy):has(.imb-msg-speak),
+.imb-session-user:has(.imb-msg-copy):has(.imb-msg-speak),
+.imb-session-text:has(.imb-msg-copy):has(.imb-msg-speak) {
+  min-width: 172px;
 }
 
 /*
@@ -82,12 +109,20 @@
 }
 
 .imb-msg:hover .imb-msg-time,
-.imb-msg:focus-within .imb-msg-time {
+.imb-msg:focus-within .imb-msg-time,
+.imb-session-user:hover .imb-msg-time,
+.imb-session-user:focus-within .imb-msg-time,
+.imb-session-text:hover .imb-msg-time,
+.imb-session-text:focus-within .imb-msg-time {
   opacity: 1;
 }
 
 .imb-msg:hover .imb-msg-copy,
-.imb-msg:focus-within .imb-msg-copy {
+.imb-msg:focus-within .imb-msg-copy,
+.imb-session-user:hover .imb-msg-copy,
+.imb-session-user:focus-within .imb-msg-copy,
+.imb-session-text:hover .imb-msg-copy,
+.imb-session-text:focus-within .imb-msg-copy {
   opacity: 1;
   pointer-events: auto;
 }

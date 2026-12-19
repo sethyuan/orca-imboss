@@ -2,7 +2,8 @@ import { t } from "@shared/l10n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApp } from "../../../../app-store";
 import { copyToClipboard } from "../../../../clipboard";
-import { toggleSpeakMessage } from "../../../../tts-player";
+import { isSpeakingTarget, toggleSpeak } from "../../../../tts-player";
+import type { SpeakTarget } from "../../../../tts-player";
 import { IconCheck, IconCopy, IconHalt, IconPlay } from "../../../icons";
 import "./index.css";
 
@@ -13,30 +14,32 @@ export interface MessageTimeProps {
   /** Exact send-time label; `null`/empty renders no time tag. */
   label?: string | null;
   /**
-   * Raw Markdown source of this message. When set, a "Copy as Markdown" button
-   * is rendered to the left of the time tag (the caller decides whether the row
+   * Raw source text of this message. When set, a "Copy as Markdown" button is
+   * rendered to the left of the time tag (the caller decides whether the row
    * qualifies — see `chat/copy-markdown.ts`). `null`/`undefined`/blank renders
    * no button.
    */
-  copyMarkdown?: string | null;
+  copyText?: string | null;
   /**
-   * Row id of this message when it offers "Read this message". The caller
-   * decides via `chat/speech-source.ts`; `null`/`undefined` renders no button.
+   * Reading target when this row offers "Read this message". The caller decides
+   * via `chat/speech-source.ts` (or, for session rows, `speechTextForMessage`);
+   * `null`/`undefined` renders no button.
    */
-  speakMessageId?: number | null;
+  speak?: SpeakTarget | null;
 }
 
 /**
  * Hover-revealed bottom-right meta row of a message: an optional
- * "Copy as Markdown" button followed by the exact send-time tag.
+ * "Read this message" toggle, an optional "Copy as Markdown" button and the
+ * exact send-time tag.
  *
- * Shared by the message bubble and the card kinds (ask/answer/progress/chat) so
- * every non-ack message exposes its precise timestamp the same way, and so a
- * copy action lands in the same visual slot wherever it is offered. The row
- * anchors to the nearest positioned host (the bubble or card container), which
- * each caller keeps `position: relative`; it straddles the host's bottom edge so
- * it covers only the host's own padding (never the last line of text) and needs
- * no reserved space.
+ * Shared by the message bubble and the card kinds (ask/answer/progress/chat),
+ * and by the session transcript's user/assistant text rows, so every prose
+ * message exposes its precise timestamp and actions the same way. The row
+ * anchors to the nearest positioned host (the bubble, card container or session
+ * row), which each caller keeps `position: relative`; it straddles the host's
+ * bottom edge so it covers only the host's own padding (never the last line of
+ * text) and needs no reserved space.
  *
  * Reveal is per child (not on the row) so the two can differ: the time tag
  * stays hover-only, while the copy button also stays visible on
@@ -44,44 +47,51 @@ export interface MessageTimeProps {
  */
 export function MessageTime({
   label,
-  copyMarkdown,
-  speakMessageId,
+  copyText,
+  speak = null,
 }: MessageTimeProps): React.JSX.Element | null {
   const showTime = label != null && label.length > 0;
-  const copyText =
-    copyMarkdown != null && copyMarkdown.trim().length > 0
-      ? copyMarkdown
-      : null;
-  const speakId =
-    typeof speakMessageId === "number" && Number.isSafeInteger(speakMessageId)
-      ? speakMessageId
-      : null;
-  if (!showTime && copyText === null && speakId === null) return null;
+  const copyValue =
+    copyText != null && copyText.trim().length > 0 ? copyText : null;
+  const speakTarget = validSpeakTarget(speak);
+  if (!showTime && copyValue === null && speakTarget === null) return null;
   return (
     <span className="imb-msg-meta">
-      {speakId !== null && <SpeakButton messageId={speakId} />}
-      {copyText !== null && <CopyMarkdownButton text={copyText} />}
+      {speakTarget !== null && <SpeakButton speak={speakTarget} />}
+      {copyValue !== null && <CopyMarkdownButton text={copyValue} />}
       {showTime && <span className="imb-msg-time">{label}</span>}
     </span>
   );
 }
 
+function validSpeakTarget(target: SpeakTarget | null): SpeakTarget | null {
+  if (target === null) return null;
+  if ("messageId" in target) {
+    return Number.isSafeInteger(target.messageId) ? target : null;
+  }
+  return typeof target.key === "string" &&
+    target.key.length > 0 &&
+    typeof target.text === "string" &&
+    target.text.trim().length > 0
+    ? target
+    : null;
+}
+
 /**
  * "Read this message" / "Stop speaking" toggle. Reads the shared speaking
- * state so the glyph flips while this very message is being read aloud (and
+ * state so the glyph flips while this very target is being read aloud (and
  * stays visible then — see `.imb-msg-speak-active` in index.css).
  */
 function SpeakButton({
-  messageId,
+  speak,
 }: {
-  messageId: number;
+  speak: SpeakTarget;
 }): React.JSX.Element | null {
   const { tts } = useApp();
   // Only a usable configuration offers reading; the "read aloud automatically"
   // switch does not gate manual reading.
   if (!tts.canRead) return null;
-  const active =
-    tts.speaking && tts.messageId === messageId && tts.source === "manual";
+  const active = isSpeakingTarget(speak, tts);
   const label = active ? t("Stop speaking") : t("Read this message");
   return (
     <button
@@ -89,7 +99,7 @@ function SpeakButton({
       className={`imb-msg-copy imb-msg-speak${active ? " imb-msg-speak-active" : ""}`}
       onClick={(event) => {
         event.stopPropagation();
-        toggleSpeakMessage(messageId);
+        toggleSpeak(speak);
       }}
       aria-label={label}
       title={label}

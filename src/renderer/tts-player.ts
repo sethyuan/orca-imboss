@@ -6,6 +6,7 @@ import type {
   TtsFinishedEvent,
   TtsStartedEvent,
   TtsState,
+  TtsUtteranceSource,
 } from "@shared/types";
 import { appStore } from "./app-store";
 
@@ -69,6 +70,17 @@ export async function speakMessage(messageId: number): Promise<void> {
   }
 }
 
+async function speakText(key: string, text: string): Promise<void> {
+  try {
+    const result = await imb.tts.speakText(text, key);
+    if (!result.ok) {
+      showError(result.error ?? "Could not read this message aloud.");
+    }
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+}
+
 export async function previewTts(): Promise<void> {
   try {
     const result = await imb.tts.preview();
@@ -78,14 +90,38 @@ export async function previewTts(): Promise<void> {
   }
 }
 
-/** The meta-row button: stop when this very message is being read, else read it. */
-export function toggleSpeakMessage(messageId: number): void {
-  const tts = appStore.tts;
-  if (tts.speaking && tts.messageId === messageId && tts.source === "manual") {
+/** What the meta-row button reads: a stored message or a session text row. */
+export type SpeakTarget = { messageId: number } | { key: string; text: string };
+
+interface SpeakingState {
+  readonly speaking: boolean;
+  readonly source: TtsUtteranceSource | null;
+  readonly messageId: number | null;
+  readonly speakKey: string | null;
+}
+
+export function isSpeakingTarget(
+  target: SpeakTarget,
+  state: SpeakingState,
+): boolean {
+  if (!state.speaking || state.source !== "manual") return false;
+  if ("messageId" in target) {
+    return state.speakKey === null && state.messageId === target.messageId;
+  }
+  return state.speakKey === target.key;
+}
+
+/** The meta-row button: stop when this very target is being read, else read it. */
+export function toggleSpeak(target: SpeakTarget): void {
+  if (isSpeakingTarget(target, appStore.tts)) {
     stopTts();
     return;
   }
-  void speakMessage(messageId);
+  if ("messageId" in target) {
+    void speakMessage(target.messageId);
+  } else {
+    void speakText(target.key, target.text);
+  }
 }
 
 export function clearTtsError(): void {
@@ -142,6 +178,7 @@ function handleStarted(event: TtsStartedEvent): void {
   appStore.tts.speaking = true;
   appStore.tts.utteranceId = event.utteranceId;
   appStore.tts.messageId = event.messageId;
+  appStore.tts.speakKey = event.speakKey ?? null;
   appStore.tts.chatId = event.chatId;
   appStore.tts.chatTitle = event.chatTitle;
   appStore.tts.source = event.source;
@@ -240,6 +277,7 @@ function clearSpeaking(): void {
   tts.speaking = false;
   tts.utteranceId = null;
   tts.messageId = null;
+  tts.speakKey = null;
   tts.chatId = null;
   tts.chatTitle = null;
   tts.source = null;

@@ -39,6 +39,8 @@ export type AgentSessionViewEntry =
        */
       kind: "user";
       id: string;
+      /** Send time (UNIX seconds) recovered from the Pi entry's timestamp. */
+      createdAt?: number;
       /**
        * What the boss typed. Empty when the send carried only attachments — the
        * prompt's `[Attachments]` block is stripped and projected as
@@ -84,6 +86,8 @@ export type AgentSessionViewEntry =
       /** Assistant free-form text. */
       kind: "text";
       id: string;
+      /** Send time (UNIX seconds) recovered from the Pi entry's timestamp. */
+      createdAt?: number;
       text: string;
     }
   | {
