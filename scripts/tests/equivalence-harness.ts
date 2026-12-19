@@ -2757,12 +2757,24 @@ async function runTaskProgressReminderChecks(): Promise<void> {
   );
   const prompt = ours()[0]?.text ?? "";
   check(
-    "the reminder prompt names the group, its card and the unfinished steps",
+    "the reminder prompt names the group and how to check it",
     prompt.includes(`Task group chat ${openGroup}`) &&
-      prompt.includes(`message ${openCard.id}`) &&
-      prompt.includes("verify") &&
-      prompt.includes("busy") &&
-      prompt.includes(`groupChatId ${openGroup}`),
+      prompt.includes(`"Harness reminder open"`) &&
+      prompt.includes(`\`imb_read_chat\` (chatId ${openGroup})`) &&
+      prompt.includes(`\`imb_get_employee_stat\` (chatId ${openGroup})`) &&
+      prompt.includes(
+        `\`imb_progress\` (chatId ${root.id}, groupChatId ${openGroup})`,
+      ) &&
+      prompt.includes("every step `done`"),
+    prompt,
+  );
+  check(
+    "the reminder prompt describes no progress card content",
+    !prompt.includes(`message ${openCard.id}`) &&
+      !prompt.includes("reminder open card") &&
+      !prompt.includes("Harness Reminder Anna") &&
+      !prompt.includes("Harness Reminder Ben") &&
+      !prompt.includes("verify"),
     prompt,
   );
   check(

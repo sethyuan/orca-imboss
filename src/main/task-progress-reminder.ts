@@ -203,9 +203,6 @@ export async function runTaskProgressReminderPass(
         rootChatId: group.rootChatId,
         groupChatId: group.id,
         groupTitle: group.title,
-        cardMessageId: card.messageId,
-        cardTitle: card.title,
-        steps: card.steps,
         intervalMinutes: TASK_PROGRESS_REMINDER_INTERVAL_MINUTES,
       });
       try {

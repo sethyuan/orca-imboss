@@ -1,4 +1,3 @@
-import type { MessageStep } from "../types/messages";
 import { AUTO_SKILL_PREFIX } from "./skills";
 
 export const READ_CHAT_PROMPT =
@@ -213,10 +212,10 @@ You keep the boss informed about a task's progress.
  *
  * The reminder writes no \`messages\` row — the boss never sees it — so the
  * prompt has to carry everything the assistant needs by itself: which group,
- * its current step list, and that it is **not** a boss message it owes an answer
- * to (the static prompt requires explicit feedback for every boss message; a
- * reminder that is answered would put a visible card/message in front of the
- * boss every 30 minutes).
+ * and that it is **not** a boss message it owes an answer to (the static prompt
+ * requires explicit feedback for every boss message; a reminder that is
+ * answered would put a visible card/message in front of the boss every 30
+ * minutes).
  *
  * The "settle the card" clause is what ends a reminder loop: the app stops
  * reminding once the group's latest progress card has no unfinished step, so a
@@ -227,25 +226,13 @@ export function taskProgressReminderPrompt(input: {
   rootChatId: number;
   groupChatId: number;
   groupTitle: string;
-  cardMessageId: number;
-  cardTitle: string;
-  steps: readonly MessageStep[];
   intervalMinutes: number;
 }): string {
   const title = input.groupTitle.trim();
   const groupLabel = title.length > 0 ? ` ("${title}")` : "";
-  const unfinished = input.steps.filter(
-    (step) => step.status !== "done",
-  ).length;
-  const stepLines = input.steps.map(
-    (step) =>
-      `- ${step.name} (employee ${step.employeeId ?? "unknown"}): ${step.task} — ${step.status}`,
-  );
   return [
     "[Automatic progress check — this is a reminder from the app, not a message from the boss.]",
-    `Task group chat ${input.groupChatId}${groupLabel} is still unfinished: its latest progress card ` +
-      `(message ${input.cardMessageId}, "${input.cardTitle}") has ${unfinished} of ${input.steps.length} steps not done:`,
-    ...stepLines,
+    `Task group chat ${input.groupChatId}${groupLabel} is still unfinished.`,
     `Check this group's progress now: call \`imb_read_chat\` (chatId ${input.groupChatId}) to read anything new ` +
       `in the group chat, and \`imb_get_employee_stat\` (chatId ${input.groupChatId}) to see what each employee in ` +
       "the group is doing right now.",
