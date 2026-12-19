@@ -17,13 +17,11 @@ import ReactMarkdown, {
 } from "react-markdown";
 import { cls } from "reactutils";
 import rehypeKatex from "rehype-katex";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math-extended";
 import type { PluggableList } from "unified";
 import { copyToClipboard } from "../../clipboard";
 import { IconCheck, IconCopy } from "../icons";
-import { GFM_OPTIONS } from "./gfm";
 import { MENTION_TAG, mentionPlugin } from "./mention";
+import { REMARK_PLUGINS } from "./remark-plugins";
 import "./index.css";
 
 /**
@@ -42,11 +40,8 @@ import "./index.css";
  */
 
 /**
- * Module-level plugin lists keep referential stability across re-renders.
- * `GFM_OPTIONS` disables single-tilde strikethrough (`~abc~` stays literal,
- * `~~abc~~` still strikes through) — see `./gfm.ts`.
+ * Module-level plugin list keeps referential stability across re-renders.
  */
-const REMARK_PLUGINS: PluggableList = [[remarkGfm, GFM_OPTIONS], remarkMath];
 const REHYPE_PLUGINS: PluggableList = [[rehypeKatex, { strict: "ignore" }]];
 
 const SAFE_HREF_SCHEMES = new Set(["http:", "https:", "mailto:"]);

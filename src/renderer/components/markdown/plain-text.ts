@@ -1,10 +1,9 @@
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math-extended";
 import remarkParse from "remark-parse";
 import remarkStringify from "remark-stringify";
 import stripMarkdown from "strip-markdown";
 import { unified } from "unified";
-import { GFM_OPTIONS, unescapeTildes } from "./gfm";
+import { unescapeTildes } from "./gfm";
+import { REMARK_PLUGINS } from "./remark-plugins";
 
 /**
  * Markdown → plain text for the chat-list preview (and any other place that
@@ -12,13 +11,12 @@ import { GFM_OPTIONS, unescapeTildes } from "./gfm";
  * removed; the result is still markdown source, so callers should collapse
  * whitespace before truncating.
  *
- * `GFM_OPTIONS` keeps the parse identical to the renderer's, so a teaser never
- * claims a `~abc~` is struck through while the bubble shows it literally.
+ * `REMARK_PLUGINS` keeps the parse identical to the renderer's, so a teaser
+ * never claims a `~abc~` is struck through while the bubble shows it literally.
  */
 const processor = unified()
   .use(remarkParse)
-  .use(remarkGfm, GFM_OPTIONS)
-  .use(remarkMath)
+  .use(REMARK_PLUGINS)
   .use(stripMarkdown, { remove: ["math", "inlineMath"] })
   .use(remarkStringify);
 

@@ -4,7 +4,9 @@ import type { Options } from "remark-gfm";
  * The one `remark-gfm` configuration used by **every** Markdown pipeline in the
  * app (the renderer in `./index.tsx` and the plain-text flattener in
  * `./plain-text.ts`), so what a card or bubble shows and what the chat-list
- * teaser shows can never disagree.
+ * teaser shows can never disagree. Also passed to the CJK-friendly
+ * strikethrough plugin (`./remark-plugins.ts`), which otherwise re-enables
+ * single-tilde strikethrough by default.
  *
  * `singleTilde: false` — GFM (and so `micromark-extension-gfm-strikethrough`,
  * whose `singleTilde` defaults to `true`) accepts a *single* `~` as a
