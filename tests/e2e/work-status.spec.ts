@@ -9,14 +9,14 @@ import {
   startMockModel,
   type MockModel,
 } from "./helpers/mock-provider";
+import { seedSessionTranscript } from "./helpers/session-fixture";
 import {
   appendNotifyMessage,
   appendProgressCard,
   seedAskMessage,
-  updateProgressCard,
   seedTaskGroup,
+  updateProgressCard,
 } from "./helpers/work-status-fixtures";
-import { seedSessionTranscript } from "./helpers/session-fixture";
 
 /**
  * The work-status board: one room per task group **that someone is working in
@@ -396,6 +396,112 @@ test("a room appears while someone works in it, and lingers after they stop", as
   }
 });
 
+test("a name plate's close button hides the room until new work starts in it", async () => {
+  const session = app!;
+  const rooms = await seedRooms(session.window, session.dataRoot);
+  await openBoard(session.window);
+  test.skip(
+    (await mode(session.window)) === "2d",
+    "no usable WebGL in this environment",
+  );
+
+  await startEmployeeRun(session.window, rooms.doneRoom, rooms.anna);
+  await expectRoomCount(session.window, 1);
+  await expectShownRooms(session.window, 1);
+
+  const plate = module(session.window)
+    .locator(".imb-ws-roomlabel")
+    .filter({ hasText: "Docs pass" });
+  await expect(plate).toHaveCount(1);
+  await plate.locator(".imb-ws-roomlabel-close").click();
+
+  // Gone from the board, but only from the display: the run is still going and
+  // the snapshot still carries the room.
+  await expectShownRooms(session.window, 0);
+  await expect(plate).toHaveCount(0);
+  expect(await roomIds(session.window)).toContain(rooms.doneRoom);
+  expect(await workingChatIds(session.window)).toContain(rooms.doneRoom);
+
+  // The run ends and the room lingers in the snapshot: still hidden.
+  await settleRun(session.window, rooms.anna, rooms.doneRoom);
+  await expect.poll(() => workingChatIds(session.window)).toEqual([]);
+  await expect.poll(() => roomIds(session.window)).toContain(rooms.doneRoom);
+  await expectShownRooms(session.window, 0);
+
+  // Let the renderer take in the idle snapshot before work starts again: a run
+  // that ended and the next one starting inside the 200ms push coalescing window
+  // look like one uninterrupted run to the board (a known, accepted limit).
+  await session.window.waitForTimeout(500);
+
+  // A new run in the chat brings the room back.
+  await startEmployeeRun(session.window, rooms.doneRoom, rooms.anna);
+  await expectShownRooms(session.window, 1);
+  await expect(
+    module(session.window)
+      .locator(".imb-ws-roomlabel")
+      .filter({ hasText: "Docs pass" }),
+  ).toHaveCount(1);
+});
+
+test("hovering a room leaves its name plate put, so its close button is clickable", async () => {
+  const session = app!;
+  const rooms = await seedRooms(session.window, session.dataRoot);
+  await openBoard(session.window);
+  test.skip(
+    (await mode(session.window)) === "2d",
+    "no usable WebGL in this environment",
+  );
+
+  await startEmployeeRun(session.window, rooms.doneRoom, rooms.anna);
+  await expectRoomCount(session.window, 1);
+
+  const plate = module(session.window).locator(".imb-ws-roomlabel").first();
+  await expect(plate).toHaveCount(1);
+  // A bubble rides the room's own motion: the lift signal this case reads.
+  const bubble = module(session.window)
+    .locator(".imb-ws-bubble-anchor")
+    .first();
+  await expect(bubble).toHaveCount(1);
+
+  await session.window.mouse.move(20, 20);
+  await session.window.waitForTimeout(700);
+  const restPlate = await plate.boundingBox();
+  const restBubble = await bubble.boundingBox();
+  expect(restPlate).not.toBeNull();
+  expect(restBubble).not.toBeNull();
+
+  // Hovering the room lifts it (its bubble moves up with it)…
+  const person = await pointAtPerson(session.window);
+  test.skip(person === null, "no employee on screen to hover");
+  await session.window.waitForTimeout(700);
+  const liftedBubble = await bubble.boundingBox();
+  expect(liftedBubble).not.toBeNull();
+  expect(liftedBubble!.y).toBeLessThan(restBubble!.y - 2);
+
+  // …but the plate does not move a pixel: it stays where the pointer found it.
+  const hoveredPlate = await plate.boundingBox();
+  expect(hoveredPlate).not.toBeNull();
+  expect(Math.abs(hoveredPlate!.y - restPlate!.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(hoveredPlate!.x - restPlate!.x)).toBeLessThanOrEqual(1);
+
+  // Moving onto the plate takes the pointer off the canvas: the room stays lifted
+  // (the plate is still that room's hover target) and the plate stays put.
+  await plate.hover();
+  await session.window.waitForTimeout(600);
+  const onPlate = await plate.boundingBox();
+  expect(onPlate).not.toBeNull();
+  expect(Math.abs(onPlate!.y - restPlate!.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(onPlate!.x - restPlate!.x)).toBeLessThanOrEqual(1);
+  const stillLifted = await bubble.boundingBox();
+  expect(stillLifted).not.toBeNull();
+  expect(stillLifted!.y).toBeLessThan(restBubble!.y - 2);
+
+  // And the close button that never moved is the one the click lands on.
+  await plate.locator(".imb-ws-roomlabel-close").click();
+  await expectShownRooms(session.window, 0);
+  await expect(plate).toHaveCount(0);
+});
+
 test("a direct chat becomes a room while its employee works in it", async () => {
   const session = app!;
   const anna = await createEmployee(session.window, "Anna", "Architect");
@@ -432,7 +538,7 @@ test("a direct chat becomes a room while its employee works in it", async () => 
   );
 
   if ((await mode(session.window)) === "3d") {
-    // The room says what it is (a task group's plate carries its progress instead).
+    // A direct chat's plate carries a kind chip; a task group's is text only.
     await expect(
       module(session.window).locator(".imb-ws-roomlabel").first(),
     ).toContainText("Direct chat");
@@ -2278,9 +2384,18 @@ test("hovering a room lifts it without rocking it", async () => {
   await expectRoomCount(session.window, 1);
 
   const plate = module(session.window).locator(".imb-ws-roomlabel").first();
+  // The room's own motion is read off a bubble (a bubble rides the lift; the plate
+  // deliberately does not).
+  const bubble = module(session.window)
+    .locator(".imb-ws-bubble-anchor")
+    .first();
+  await expect(bubble).toHaveCount(1);
   await session.window.mouse.move(20, 20);
   await session.window.waitForTimeout(700);
-  const rest = await plate.boundingBox();
+  const restPlate = await plate.boundingBox();
+  const rest = await bubble.boundingBox();
+  expect(restPlate).not.toBeNull();
+  expect(rest).not.toBeNull();
 
   // Hover the room and let the lift settle. The plate hangs above its room, so walk
   // down from it until the canvas says the pointer is over the room (the board's
@@ -2306,17 +2421,24 @@ test("hovering a room lifts it without rocking it", async () => {
   }
   expect(hovered).toBe(true);
   await session.window.waitForTimeout(800);
-  const lifted = await plate.boundingBox();
-  expect(rest).not.toBeNull();
+  const lifted = await bubble.boundingBox();
   expect(lifted).not.toBeNull();
-  // Lifted: the plate moved up with the room…
+  // Lifted: the room moved up (its bubble with it)…
   expect(lifted!.y).toBeLessThan(rest!.y - 2);
+  // …and its plate stayed exactly where it was.
+  const hoveredPlate = await plate.boundingBox();
+  expect(hoveredPlate).not.toBeNull();
+  expect(Math.abs(hoveredPlate!.y - restPlate!.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(hoveredPlate!.x - restPlate!.x)).toBeLessThanOrEqual(1);
 
   // …and it stays put while the pointer keeps hovering (no sway any more).
   await session.window.waitForTimeout(400);
-  const later = await plate.boundingBox();
+  const later = await bubble.boundingBox();
   expect(Math.abs(later!.y - lifted!.y)).toBeLessThanOrEqual(1);
   expect(Math.abs(later!.x - lifted!.x)).toBeLessThanOrEqual(1);
+  const laterPlate = await plate.boundingBox();
+  expect(Math.abs(laterPlate!.y - hoveredPlate!.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(laterPlate!.x - hoveredPlate!.x)).toBeLessThanOrEqual(1);
 });
 
 test("a room does not replay the messages it already had when it appeared", async () => {

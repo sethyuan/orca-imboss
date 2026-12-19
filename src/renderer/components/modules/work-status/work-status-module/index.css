@@ -261,8 +261,9 @@
   border-color: color-mix(in srgb, var(--imb-accent) 70%, transparent);
 }
 
-/* The plate host is positioned by the scene; the plate inside is a Tooltip
-   trigger, so it has to take pointer events (its host does not). */
+/* The plate host is positioned by the scene; the plate inside is interactive (a
+   `Tooltip` trigger and the close button), so it has to take pointer events (its
+   host does not). */
 .imb-ws-roomlabel-anchor {
   pointer-events: none;
   z-index: 1;
@@ -274,8 +275,8 @@
   gap: var(--imb-space-2);
   pointer-events: auto;
   cursor: default;
-  max-width: 210px;
-  padding: 3px 10px;
+  max-width: 228px;
+  padding: 3px 6px 3px 10px;
   border-radius: var(--imb-radius-chip);
   background: color-mix(in srgb, var(--imb-bg-elevated) 88%, transparent);
   border: 1px solid var(--imb-sep);
@@ -283,7 +284,15 @@
   font-size: var(--imb-fs-caption);
   font-weight: var(--imb-fw-medium);
   white-space: nowrap;
-  overflow: hidden;
+}
+
+/* The title (kind chip + text): the Tooltip trigger, and what ellipsizes. */
+.imb-ws-roomlabel-main {
+  display: flex;
+  align-items: center;
+  gap: var(--imb-space-2);
+  flex: 1;
+  min-width: 0;
 }
 
 /* The room's kind: its own box, so a long title takes the ellipsis, never it. */
@@ -299,11 +308,64 @@
   text-overflow: ellipsis;
 }
 
+/* Close: always there (so it is discoverable), kept quiet until hovered. */
+.imb-ws-roomlabel-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: -2px;
+  padding: 0;
+  border: none;
+  border-radius: var(--imb-radius-chip);
+  background: none;
+  color: var(--imb-fg-muted);
+  cursor: pointer;
+  opacity: 0.7;
+  transition:
+    color var(--imb-motion-fast) var(--imb-ease-standard),
+    background var(--imb-motion-fast) var(--imb-ease-standard),
+    opacity var(--imb-motion-fast) var(--imb-ease-standard);
+}
+
+.imb-ws-roomlabel-close svg {
+  width: 11px;
+  height: 11px;
+}
+
+.imb-ws-roomlabel-close:hover {
+  color: var(--imb-fg);
+  background: var(--imb-fg-soft);
+  opacity: 1;
+}
+
+.imb-ws-roomlabel-close:active {
+  transform: scale(var(--imb-press-scale));
+}
+
+.imb-ws-roomlabel-close:focus-visible {
+  outline: none;
+  box-shadow: var(--imb-focus-ring);
+}
+
 /* Dense boards: the plate shrinks so a row of them still reads. */
 .imb-ws-roomlabel[data-dense="1"] {
-  max-width: 162px;
-  padding: 2px 7px;
+  max-width: 182px;
+  padding: 2px 5px 2px 7px;
   font-size: 11px;
+}
+
+.imb-ws-roomlabel[data-dense="1"] .imb-ws-roomlabel-close {
+  width: 15px;
+  height: 15px;
+  margin-right: -1px;
+}
+
+.imb-ws-roomlabel[data-dense="1"] .imb-ws-roomlabel-close svg {
+  width: 9px;
+  height: 9px;
 }
 
 .imb-ws-hover {

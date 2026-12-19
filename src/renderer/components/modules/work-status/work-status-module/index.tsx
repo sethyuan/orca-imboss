@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { appStore, useApp } from "../../../../app-store";
 import { Button } from "../../../button";
+import { IconX } from "../../../icons";
 import { Markdown } from "../../../markdown";
 import { useMentionResolver } from "../../../markdown/use-mention";
 import { Tooltip } from "../../../tooltip";
@@ -37,27 +38,6 @@ import "./index.css";
  * positioned. That is what lets a bubble be the app's own Markdown renderer (with
  * `@id` mentions resolved to names) and a plate be a real `Tooltip`.
  */
-
-/**
- * One-line plate copy: the room's title plus, for a task group, its progress
- * summary.
- *
- * A direct chat has no progress card, so it carries no summary — the plate's kind
- * chip (rendered next to this text) is what tells the two apart.
- */
-function plateLabel(room: WorkRoom): string {
-  if (room.kind === "direct") return room.title;
-  const done =
-    room.progress?.steps.filter((step) => step.status === "done").length ?? 0;
-  const total = room.progress?.steps.length ?? 0;
-  const summary =
-    total === 0
-      ? t("No progress yet")
-      : t("${done}/${total} done")
-          .replace("${done}", String(done))
-          .replace("${total}", String(total));
-  return `${room.title} · ${summary}`;
-}
 
 /** The author of a direct room's newest message (the boss writes as "You"). */
 function latestAuthor(room: WorkRoom): string {
@@ -101,8 +81,16 @@ function bubbleParts(
 export function WorkStatusModule(): React.JSX.Element {
   const { module, theme } = useApp();
   const active = module === "work-status";
-  const { rooms, pendingAsks, truncated, loading, error, loaded, reload } =
-    useWorkRooms(active);
+  const {
+    rooms,
+    pendingAsks,
+    truncated,
+    loading,
+    error,
+    loaded,
+    reload,
+    dismissRoom,
+  } = useWorkRooms(active);
   // One lookup per render: is this room's assistant waiting for the boss?
   const pendingAskByGroup = new Map(
     pendingAsks.map((ask) => [ask.groupChatId, ask] as const),
@@ -386,28 +374,40 @@ export function WorkStatusModule(): React.JSX.Element {
         </ul>
 
         {/* Name plates: positioned by the scene (a 3D anchor), rendered here so
-            each one is a real `Tooltip` trigger carrying the full title. */}
+            the title is a real `Tooltip` trigger, and the close button sits
+            beside it. */}
         {[...plateTargets].map(([chatId, element]) => {
           const room = rooms.find((item) => item.chatId === chatId);
           if (room === undefined) return null;
+          const dense = plateTargets.size > 8;
           return createPortal(
-            <Tooltip content={room.title} placement="top">
-              <span
-                className="imb-ws-roomlabel"
-                data-dense={plateTargets.size > 8 ? "1" : "0"}
-              >
-                {room.kind === "direct" ? (
-                  // The chip is its own box, so a long title never pushes the kind
-                  // out of the plate (the title takes the ellipsis instead).
-                  <span className="imb-ws-roomlabel-kind">
-                    {t("Direct chat")}
-                  </span>
-                ) : null}
-                <span className="imb-ws-roomlabel-text">
-                  {plateLabel(room)}
+            <span
+              className="imb-ws-roomlabel"
+              data-dense={dense ? "1" : "0"}
+              onPointerEnter={() => stageRef.current?.setPlateHover(chatId)}
+              onPointerLeave={() => stageRef.current?.setPlateHover(null)}
+            >
+              <Tooltip content={room.title} placement="top">
+                <span className="imb-ws-roomlabel-main">
+                  {room.kind === "direct" ? (
+                    // The chip is its own box, so a long title never pushes the kind
+                    // out of the plate (the title takes the ellipsis instead).
+                    <span className="imb-ws-roomlabel-kind">
+                      {t("Direct chat")}
+                    </span>
+                  ) : null}
+                  <span className="imb-ws-roomlabel-text">{room.title}</span>
                 </span>
-              </span>
-            </Tooltip>,
+              </Tooltip>
+              <button
+                type="button"
+                className="imb-ws-roomlabel-close"
+                aria-label={t("Close room")}
+                onClick={() => dismissRoom(room)}
+              >
+                <IconX />
+              </button>
+            </span>,
             element,
             chatId,
           );

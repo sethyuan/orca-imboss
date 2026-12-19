@@ -135,6 +135,7 @@
   "Click to view and update to v${version}.": "点击查看并更新到 v${version}。",
   "Close all": "关闭全部",
   "Close others": "关闭其它",
+  "Close room": "关闭房间",
   "Close": "关闭",
   "Cobalt": "钴蓝",
   "Combines models from all providers, used as the default model for new employees / tasks.": "汇总所有服务提供商提供的模型，作为新建员工 / 任务的默认模型。",

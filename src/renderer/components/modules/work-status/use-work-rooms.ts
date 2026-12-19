@@ -2,6 +2,11 @@ import { ROOM_LINGER_MS } from "@shared/constants/work-status";
 import type { WorkRoom, WorkRoomAsk, WorkRoomsPayload } from "@shared/types";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import {
+  applyDismissals,
+  dismissRoom as dismissRoomEntry,
+  type DismissedState,
+} from "./dismissed";
 import { type LingeringRoom, mergeRoomsWithLinger } from "./linger";
 import { orderByFirstSeen, type RoomOrderState } from "./room-order";
 
@@ -20,7 +25,8 @@ import { orderByFirstSeen, type RoomOrderState } from "./room-order";
  * The snapshot itself only lists groups where someone works *now*. What the board
  * shows is that list plus the rooms still inside their `ROOM_LINGER_MS` window
  * (see `linger.ts`), so a group that just finished keeps its room for a while — in
- * the order the rooms first appeared (see `room-order.ts`).
+ * the order the rooms first appeared (see `room-order.ts`). A room the boss closed
+ * by hand is filtered out until new work starts in it (see `dismissed.ts`).
  */
 
 export interface WorkRoomsState {
@@ -45,6 +51,8 @@ const EMPTY: WorkRoomsState = {
 
 export interface WorkRoomsResult extends WorkRoomsState {
   reload: () => void;
+  /** Close one room's display until new work starts in it. */
+  dismissRoom: (room: WorkRoom) => void;
 }
 
 export function useWorkRooms(active: boolean): WorkRoomsResult {
@@ -56,6 +64,7 @@ export function useWorkRooms(active: boolean): WorkRoomsResult {
   const pendingAsksRef = useRef<WorkRoomAsk[]>([]);
   const truncatedRef = useRef(false);
   const lingeringRef = useRef<Map<number, LingeringRoom>>(new Map());
+  const dismissalsRef = useRef<DismissedState>(new Map());
   const orderRef = useRef<RoomOrderState | undefined>(undefined);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveAtRef = useRef(0);
@@ -69,9 +78,16 @@ export function useWorkRooms(active: boolean): WorkRoomsResult {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    const applied = applyDismissals(dismissalsRef.current, snapshotRef.current);
+    dismissalsRef.current = applied.dismissals;
+    // A closed room must leave the fallback linger set too, or `linger.ts` would
+    // keep showing it for the rest of its window.
+    for (const chatId of applied.dismissals.keys()) {
+      lingeringRef.current.delete(chatId);
+    }
     const merged = mergeRoomsWithLinger(
       lingeringRef.current,
-      snapshotRef.current,
+      applied.rooms,
       now,
       ROOM_LINGER_MS,
       liveAtRef.current === 0 ? now : liveAtRef.current,
@@ -159,5 +175,14 @@ export function useWorkRooms(active: boolean): WorkRoomsResult {
     if (active) apply(Date.now());
   }, [active, reload, apply]);
 
-  return { ...state, reload };
+  const dismissRoom = useCallback(
+    (room: WorkRoom): void => {
+      dismissalsRef.current = dismissRoomEntry(dismissalsRef.current, room);
+      lingeringRef.current.delete(room.chatId);
+      apply(Date.now());
+    },
+    [apply],
+  );
+
+  return { ...state, reload, dismissRoom };
 }

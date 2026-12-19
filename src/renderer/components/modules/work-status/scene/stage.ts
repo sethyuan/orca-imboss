@@ -8,6 +8,7 @@ import {
   DirectionalLight,
   Group,
   HemisphereLight,
+  Matrix4,
   NeutralToneMapping,
   PCFSoftShadowMap,
   Object3D,
@@ -110,6 +111,11 @@ export interface WorkStatusStage {
   setActive(active: boolean): void;
   focusRoom(chatId: number): void;
   exitFocus(): void;
+  /**
+   * The pointer is over a room's name plate (`chatId`) or left it (`null`). The
+   * plate layer sits above the canvas, so the canvas loses the pointer there.
+   */
+  setPlateHover(chatId: number | null): void;
   dispose(): void;
 }
 
@@ -340,6 +346,8 @@ export function createWorkStatusStage(
   let active = false;
   let focusedChatId: number | null = null;
   let hoverRoomId: number | null = null;
+  /** The room whose name plate the pointer is on (the plate is DOM over the canvas). */
+  let plateHoverId: number | null = null;
   /** The hovered room's progress screen (a different click action). */
   let hoverScreenId: number | null = null;
   /**
@@ -631,6 +639,9 @@ export function createWorkStatusStage(
   const plateForward = new Vector3();
   const plateCorner = new Vector3();
   const plateCentre = new Vector3();
+  const platePose = new Matrix4();
+  const platePosePosition = new Vector3();
+  const platePoseScale = new Vector3();
 
   /**
    * Where a room's name plate hangs.
@@ -643,11 +654,16 @@ export function createWorkStatusStage(
    * clear above the room's silhouette.
    */
   function plateAnchorFor(entry: RoomEntry): Vector3 {
-    // The room's box is recomputed from its *current* transform, so the plate rides the
-    // hover lift with the room (a cached box would leave the plate behind).
-    const box = plateBox
-      .copy(plateLocalBox)
-      .applyMatrix4(entry.handle.group.matrixWorld);
+    // The anchor is fixed: it is measured from the room's **fully hovered** pose, not
+    // from wherever the room is this frame. Hovering lifts and grows the room *towards*
+    // the plate instead of dragging the plate up with it — a plate that slides under
+    // the pointer makes its close button a moving target (and the boss asked for it).
+    // Measuring at full hover also keeps the lifted room clear of the plate.
+    const { group } = entry.handle;
+    platePosePosition.copy(group.position).setY(HOVER_LIFT);
+    platePoseScale.setScalar(1 + HOVER_SCALE);
+    platePose.compose(platePosePosition, group.quaternion, platePoseScale);
+    const box = plateBox.copy(plateLocalBox).applyMatrix4(platePose);
     box.getCenter(plateCentre);
     rig.camera.matrixWorld.extractBasis(plateRight, plateUp, plateForward);
     let top = Number.NEGATIVE_INFINITY;
@@ -703,6 +719,18 @@ export function createWorkStatusStage(
 
     hud.setBubbles(bubbles, callbacks.onBubbleTarget);
     hud.setRoomLabels(plates, callbacks.onPlateTarget);
+
+    // The plate a hovered pointer was on is gone (room closed, focused or
+    // finished): a removed element never fires `pointerleave`.
+    if (
+      plateHoverId !== null &&
+      !plates.some((plate) => plate.chatId === plateHoverId)
+    ) {
+      const wasHovered = hoverRoomId === plateHoverId;
+      plateHoverId = null;
+      if (wasHovered) hoverRoomId = null;
+      invalidate();
+    }
   }
 
   // ── the focused room's screen ───────────────────────────────────────────
@@ -795,11 +823,13 @@ export function createWorkStatusStage(
   function updateHover(): void {
     if (!pointerInside) {
       hoverPerson = null;
-      hoverRoomId = null;
       hoverScreenId = null;
       hud.setHover(null);
-      // The pointer left the board: a lifted room has to come back down, and on a
-      // static board nothing else would ask for that frame.
+      // The pointer may have moved onto a name plate instead of leaving the board:
+      // keep that room lifted, or it would drop out from under the pointer (a
+      // button on the plate would move while being clicked).
+      hoverRoomId = plateHoverId;
+      // On a static board nothing else would ask for that frame.
       invalidate();
       return;
     }
@@ -906,8 +936,9 @@ export function createWorkStatusStage(
       group.scale.setScalar(1 + (reduceMotion ? 0 : entry.hover * HOVER_SCALE));
       if (next !== entry.hover) hudDirty = true;
     }
-    // The plates and bubbles are anchored to world positions, so a lifted room
-    // has to move them too — otherwise the room floats out from under its name.
+    // The bubbles are anchored to world positions inside the room, so they ride its
+    // lift; the plates are pinned to the fully hovered pose (`plateAnchorFor`) and do
+    // not move at all.
     if (moving) hudDirty = true;
     return moving;
   }
@@ -918,6 +949,7 @@ export function createWorkStatusStage(
     drag = null;
     focusedChatId = chatId;
     hoverRoomId = null;
+    plateHoverId = null;
     focusYaw = 0;
     // The room is yawed, so its box is the yawed footprint, not the local rectangle.
     roomBox.copy(entry.handle.worldBox());
@@ -930,6 +962,15 @@ export function createWorkStatusStage(
     hudDirty = true;
     invalidate();
     startLoop();
+  }
+
+  function setPlateHover(chatId: number | null): void {
+    if (plateHoverId === chatId) return;
+    plateHoverId = chatId;
+    if (!pointerInside && hoverRoomId !== chatId) {
+      hoverRoomId = chatId;
+      invalidate();
+    }
   }
 
   function exitFocus(): void {
@@ -1314,6 +1355,7 @@ export function createWorkStatusStage(
     },
     focusRoom,
     exitFocus,
+    setPlateHover,
     dispose(): void {
       disposed = true;
       stopLoop();
