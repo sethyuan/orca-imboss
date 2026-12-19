@@ -776,6 +776,7 @@
   "Updates are unavailable.": "更新不可用。",
   "Use this folder": "使用这个文件夹",
   "Used by ${count} employees; they will be unlinked.": "被 ${count} 个员工使用，删除/卸载后会自动解除关联。",
+  "Used by employees (${count})": "使用该技能的员工（${count}）",
   "Version info": "版本信息",
   "Version": "版本号",
   "View employee details": "查看员工详情",

@@ -5,3 +5,63 @@
   word-break: break-word;
   user-select: text;
 }
+
+.imb-skill-employees {
+  margin-top: var(--imb-space-5);
+  padding-top: var(--imb-space-4);
+  border-top: 1px solid var(--imb-border);
+}
+
+.imb-skill-employees-title {
+  margin: 0 0 var(--imb-space-2);
+  color: var(--imb-muted);
+  font-size: var(--imb-text-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.imb-skill-employee-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--imb-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.imb-skill-employee-link {
+  display: flex;
+  align-items: center;
+  gap: var(--imb-space-2);
+  width: 100%;
+  min-width: 0;
+  padding: var(--imb-space-1) var(--imb-space-2);
+  border: 0;
+  border-radius: var(--imb-radius-sm);
+  background: transparent;
+  color: var(--imb-fg);
+  font: inherit;
+  font-size: var(--imb-text-base);
+  text-align: start;
+  cursor: pointer;
+  transition:
+    color var(--imb-motion-fast) var(--imb-ease-standard),
+    background var(--imb-motion-fast) var(--imb-ease-standard);
+}
+
+.imb-skill-employee-link:hover {
+  color: var(--imb-accent);
+  background: var(--imb-fg-soft);
+}
+
+.imb-skill-employee-link:focus-visible {
+  outline: none;
+  box-shadow: var(--imb-focus-ring);
+}
+
+.imb-skill-employee-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

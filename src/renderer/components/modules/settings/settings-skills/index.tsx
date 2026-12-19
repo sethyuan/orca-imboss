@@ -3,21 +3,23 @@ import { t } from "@shared/l10n";
 import type { InstalledSkill, InstalledSkillSource } from "@shared/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appStore, useApp } from "../../../../app-store";
-import { chooseRemoteDirectory, isRemoteMode } from "../../../../remote-files";
 import { useDebouncedValue } from "../../../../hooks/use-debounced-value";
 import { useModuleFilter } from "../../../../hooks/use-module-filter";
 import { useMultiSelect } from "../../../../hooks/use-multi-select";
+import { chooseRemoteDirectory, isRemoteMode } from "../../../../remote-files";
 import { Avatar } from "../../../avatar";
 import { Button } from "../../../button";
 import { ContextMenu, type ContextMenuState } from "../../../context-menu";
 import { DetailBody } from "../../../detail-pane/detail-body";
 import { DetailHead } from "../../../detail-pane/detail-head";
+import { EmployeeAvatar } from "../../../employee-avatar";
 import { ItemList } from "../../../item-list";
 import { ListPane } from "../../../list-pane";
 import { ListRow } from "../../../list-row";
 import { Modal } from "../../../modal";
 import { ModuleNotice, useModuleNotice } from "../../../module-notice";
 import { SearchInput } from "../../../search-input";
+import { Tooltip } from "../../../tooltip";
 import "../../module-common.css";
 import "../settings-split.css";
 import "./index.css";
@@ -208,16 +210,24 @@ export function SettingsSkills(): React.JSX.Element {
   const removableNames = (names: readonly string[]): string[] =>
     names.filter((name) => readOnlyByName.get(name) !== true);
 
-  /** How many employees currently select any of `names` (drives the copy). */
-  const linkedEmployeeCount = (names: readonly string[]): number => {
-    if (names.length === 0) return 0;
+  /**
+   * Employees currently selecting any of `names`, in the store's order (id
+   * ascending, so the assistant leads). Active employees only: the list
+   * excludes soft-deleted ones, which have no reachable detail page.
+   */
+  const employeesUsing = (
+    names: readonly string[],
+  ): { id: number; name: string }[] => {
+    if (names.length === 0) return [];
     const set = new Set(names);
-    let count = 0;
-    for (const employee of data.employees.items) {
-      if (employee.skills.some((name) => set.has(name))) count += 1;
-    }
-    return count;
+    return data.employees.items
+      .filter((employee) => employee.skills.some((name) => set.has(name)))
+      .map((employee) => ({ id: employee.id, name: employee.name }));
   };
+
+  /** How many employees currently select any of `names` (drives the copy). */
+  const linkedEmployeeCount = (names: readonly string[]): number =>
+    employeesUsing(names).length;
 
   /** Report a cascade result ("unlinked from N employees") as a transient note. */
   const reportUnlinked = (employeeIds: readonly number[]): void => {
@@ -233,6 +243,7 @@ export function SettingsSkills(): React.JSX.Element {
     uninstallTarget ? [uninstallTarget.name] : [],
   );
   const bulkAffected = linkedEmployeeCount(bulkNames);
+  const selectedEmployees = selected ? employeesUsing([selected.name]) : [];
 
   const list = (
     <ListPane
@@ -346,6 +357,41 @@ export function SettingsSkills(): React.JSX.Element {
               })
             : t("Installed in ${path}", { path: SKILL_ROOT_LABELS.imboss })}
         </p>
+        <section className="imb-skill-employees">
+          <h3 className="imb-skill-employees-title">
+            {t("Used by employees (${count})", {
+              count: String(selectedEmployees.length),
+            })}
+          </h3>
+          {selectedEmployees.length === 0 ? (
+            <p className="imb-module-note">{t("No employee uses it.")}</p>
+          ) : (
+            <ul className="imb-skill-employee-list">
+              {selectedEmployees.map((employee) => {
+                const name = employee.name || t("Unnamed");
+                return (
+                  <li key={employee.id}>
+                    <Tooltip content={t("View employee details")}>
+                      <button
+                        type="button"
+                        className="imb-skill-employee-link"
+                        // The tooltip is the visible hint; drop the native duplicate.
+                        title=""
+                        aria-label={`${t("View employee details")}: ${name}`}
+                        onClick={() =>
+                          void appStore.openEmployeeDetail(employee.id)
+                        }
+                      >
+                        <EmployeeAvatar employeeId={employee.id} size={22} />
+                        <span className="imb-skill-employee-name">{name}</span>
+                      </button>
+                    </Tooltip>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
       </DetailBody>
     </>
   ) : null;
