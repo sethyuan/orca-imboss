@@ -17,6 +17,14 @@ export const TTS_RATE_DEFAULT = 1.0;
 /** Quick-pick labels on the speaking-rate slider (slow / standard / fast). */
 export const TTS_RATE_PRESETS = [0.85, 1.0, 1.2] as const;
 
+/**
+ * Playback gain for read-aloud audio. The local TTS model peaks around
+ * -4.7 dBFS, so 1.4x (~ +2.9 dB) raises loudness noticeably while staying
+ * below clipping; the renderer limiter catches hotter sources from other TTS
+ * services.
+ */
+export const TTS_VOLUME_GAIN = 1.4;
+
 export const TTS_MAX_CHARS_MIN = 100;
 export const TTS_MAX_CHARS_MAX = 4000;
 export const TTS_MAX_CHARS_DEFAULT = 800;

@@ -1,3 +1,4 @@
+import { TTS_VOLUME_GAIN } from "@shared/constants/tts";
 import type {
   TtsCancelledEvent,
   TtsChunkEvent,
@@ -23,10 +24,22 @@ interface QueuedAudio {
   url: string;
 }
 
+interface ActiveAudio {
+  element: HTMLAudioElement;
+  nodes: AudioNode[];
+}
+
 const ERROR_NOTICE_MS = 5000;
+// Limiter after the channel gain: only engages on peaks that would otherwise
+// clip (hotter sources from other TTS services or a high gain).
+const LIMITER_THRESHOLD_DB = -3;
+const LIMITER_RATIO = 20;
+const LIMITER_RELEASE_S = 0.05;
 
 let queue: QueuedAudio[] = [];
-let audio: HTMLAudioElement | null = null;
+let audio: ActiveAudio | null = null;
+let audioContext: AudioContext | null = null;
+let audioContextUnavailable = false;
 let currentUtterance: string | null = null;
 /** The main process has sent every chunk for the current utterance. */
 let streamFinished = false;
@@ -266,6 +279,68 @@ function finishUtterance(): void {
   clearSpeaking();
 }
 
+function playbackContext(): AudioContext | null {
+  if (audioContextUnavailable) return null;
+  try {
+    audioContext ??= new AudioContext();
+  } catch {
+    audioContextUnavailable = true;
+    return null;
+  }
+  if (audioContext.state === "running") return audioContext;
+  // Without a running context a routed element would be silent; let this
+  // chunk play directly and try again on the next one.
+  void audioContext.resume().catch(() => {});
+  return null;
+}
+
+/** Route the element through channel gain + limiter; unboosted on any failure. */
+function attachPlaybackGraph(element: HTMLAudioElement): ActiveAudio {
+  const context = playbackContext();
+  if (context === null) return { element, nodes: [] };
+  let source: MediaElementAudioSourceNode;
+  try {
+    source = context.createMediaElementSource(element);
+  } catch {
+    return { element, nodes: [] };
+  }
+  try {
+    const gain = context.createGain();
+    gain.gain.value = TTS_VOLUME_GAIN;
+    const limiter = context.createDynamicsCompressor();
+    limiter.threshold.value = LIMITER_THRESHOLD_DB;
+    limiter.knee.value = 0;
+    limiter.ratio.value = LIMITER_RATIO;
+    limiter.attack.value = 0;
+    limiter.release.value = LIMITER_RELEASE_S;
+    source.connect(gain);
+    gain.connect(limiter);
+    limiter.connect(context.destination);
+    return { element, nodes: [source, gain, limiter] };
+  } catch {
+    // The element is already routed into the graph, so it must still reach
+    // the output — just without the boost.
+    try {
+      source.connect(context.destination);
+    } catch {
+      // The element is routed into the graph now, so no direct path remains.
+    }
+    return { element, nodes: [source] };
+  }
+}
+
+function releaseAudio(active: ActiveAudio): void {
+  active.element.onended = null;
+  active.element.onerror = null;
+  for (const node of active.nodes) {
+    try {
+      node.disconnect();
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+}
+
 function playNext(): void {
   const next = queue.shift();
   if (next === undefined) {
@@ -277,15 +352,15 @@ function playNext(): void {
   const media = element as HTMLAudioElement & { preservesPitch?: boolean };
   media.playbackRate = appStore.tts.rate;
   media.preservesPitch = true;
+  const active = attachPlaybackGraph(element);
   const done = (): void => {
-    element.onended = null;
-    element.onerror = null;
-    if (audio === element) audio = null;
+    releaseAudio(active);
+    if (audio === active) audio = null;
     playNext();
   };
   element.onended = done;
   element.onerror = done;
-  audio = element;
+  audio = active;
   void element.play().catch(() => {
     // No audio device (or autoplay refused): skip this chunk silently — a
     // playback problem must never break the chat UI.
@@ -295,10 +370,10 @@ function playNext(): void {
 
 function stopLocal(): void {
   if (audio !== null) {
-    audio.onended = null;
-    audio.onerror = null;
-    audio.pause();
+    const active = audio;
     audio = null;
+    releaseAudio(active);
+    active.element.pause();
   }
   queue = [];
   currentUtterance = null;

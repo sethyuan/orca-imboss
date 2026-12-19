@@ -150,6 +150,52 @@ async function ttsPlays(window: Page): Promise<PlayRecord[]> {
   });
 }
 
+interface GraphRecord {
+  gains: number[];
+  limiters: Array<{ threshold: number; ratio: number }>;
+}
+
+async function trackAudioGraph(window: Page): Promise<void> {
+  await window.evaluate(() => {
+    const win = window as unknown as {
+      AudioContext: typeof AudioContext;
+      __ttsGraph?: { gains: GainNode[]; limiters: DynamicsCompressorNode[] };
+    };
+    const record: { gains: GainNode[]; limiters: DynamicsCompressorNode[] } =
+      (win.__ttsGraph = { gains: [], limiters: [] });
+    const Original = win.AudioContext;
+    class TrackingAudioContext extends Original {
+      createGain(): GainNode {
+        const node = super.createGain();
+        record.gains.push(node);
+        return node;
+      }
+      createDynamicsCompressor(): DynamicsCompressorNode {
+        const node = super.createDynamicsCompressor();
+        record.limiters.push(node);
+        return node;
+      }
+    }
+    win.AudioContext = TrackingAudioContext as unknown as typeof AudioContext;
+  });
+}
+
+async function readAudioGraph(window: Page): Promise<GraphRecord> {
+  return await window.evaluate(() => {
+    const win = window as unknown as {
+      __ttsGraph?: { gains: GainNode[]; limiters: DynamicsCompressorNode[] };
+    };
+    const graph = win.__ttsGraph;
+    return {
+      gains: (graph?.gains ?? []).map((node) => node.gain.value),
+      limiters: (graph?.limiters ?? []).map((node) => ({
+        threshold: node.threshold.value,
+        ratio: node.ratio.value,
+      })),
+    };
+  });
+}
+
 function seedMessage(
   dataRoot: string,
   input: {
@@ -549,6 +595,71 @@ test("manual reading plays the full text at the configured rate and stops on dem
   await expect(stopButton).toHaveCount(0);
 });
 
+test("reading routes each chunk through the channel gain and limiter", async () => {
+  const session = app!;
+  const { window } = session;
+  const chatId = await createChat(window, "TTS gain");
+  const reportId = seedMessage(session.dataRoot, {
+    chatId,
+    kind: "report",
+    content: "这一条朗读应该经过增益与限幅器。",
+  });
+  await configureTts(window, mock!.baseUrl);
+  await trackAudioGraph(window);
+
+  await window.evaluate(async (id: number) => {
+    const imb = (
+      window as unknown as {
+        imb: { tts: { speakMessage: (m: number) => Promise<unknown> } };
+      }
+    ).imb;
+    await imb.tts.speakMessage(id);
+  }, reportId);
+  await expect
+    .poll(async () => (await ttsPlays(window)).length)
+    .toBeGreaterThan(0);
+
+  const graph = await readAudioGraph(window);
+  expect(graph.gains.length).toBeGreaterThan(0);
+  expect(graph.gains[0]).toBeCloseTo(1.4, 5);
+  expect(graph.limiters.length).toBeGreaterThan(0);
+  expect(graph.limiters[0]!.threshold).toBeCloseTo(-3, 5);
+  expect(graph.limiters[0]!.ratio).toBeCloseTo(20, 5);
+});
+
+test("reading still plays when the audio graph cannot be created", async () => {
+  const session = app!;
+  const { window } = session;
+  const chatId = await createChat(window, "TTS gain fallback");
+  const reportId = seedMessage(session.dataRoot, {
+    chatId,
+    kind: "report",
+    content: "音频图创建失败时也应该照常朗读。",
+  });
+  await configureTts(window, mock!.baseUrl);
+  await window.evaluate(() => {
+    const win = window as unknown as { AudioContext: unknown };
+    win.AudioContext = class {
+      constructor() {
+        throw new Error("no audio context");
+      }
+    };
+  });
+
+  await window.evaluate(async (id: number) => {
+    const imb = (
+      window as unknown as {
+        imb: { tts: { speakMessage: (m: number) => Promise<unknown> } };
+      }
+    ).imb;
+    await imb.tts.speakMessage(id);
+  }, reportId);
+  await expect
+    .poll(async () => (await ttsPlays(window)).length)
+    .toBeGreaterThan(0);
+  await expect(window.locator(".imb-titlebar-tts")).toBeVisible();
+});
+
 test("boss sending a message stops the current reading", async () => {
   const session = app!;
   const { window } = session;
@@ -880,7 +991,9 @@ test("re-submitting unchanged settings (catalog refresh) does not interrupt read
     content: manySentences(12),
   });
   await configureTts(window, mock!.baseUrl);
-  await stubAudioAutoEnd(window, 40);
+  // Long enough per chunk that the utterance is still playing after the 200 ms
+  // observation window below, even when the first chunk takes a moment to start.
+  await stubAudioAutoEnd(window, 250);
   await window.evaluate(async (id: number) => {
     const imb = (
       window as unknown as {
