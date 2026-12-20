@@ -19,6 +19,14 @@
   animation: imb-fade-in var(--imb-motion-fast) var(--imb-ease-standard);
 }
 
+/* A popup a caller positions itself (a field inside a scrolling thread): the
+   offsets arrive inline, so only the fixed positioning belongs here. */
+.imb-ref-popup.imb-ref-popup-anchored {
+  position: fixed;
+  bottom: auto;
+  left: auto;
+}
+
 .imb-ref-item {
   display: flex;
   align-items: center;

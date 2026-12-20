@@ -34,6 +34,7 @@ import {
 } from "../../../../chat-draft";
 import { EmployeeAvatar } from "../../../employee-avatar";
 import { Markdown } from "../../../markdown";
+import { MentionField } from "../../../mention-field";
 import { DraftAttachmentChips } from "../attachment-draft";
 import { AttachMenuButton } from "../attachment-draft/attach-menu";
 import { type AnswerItem, parseAnswer } from "../ask-answer";
@@ -509,11 +510,12 @@ export function AskCard({
               />
             </div>
             {isFreeForm(q) ? (
-              <textarea
+              <MentionField
+                multiline
                 className="imb-ask-free"
                 value={textByQuestion[q.id] ?? ""}
                 disabled={submitted || readonly}
-                onChange={(e) => applyText(q.id, e.target.value)}
+                onChange={(value) => applyText(q.id, value)}
                 placeholder={t("Type your answer")}
               />
             ) : q.type === "single" ? (
@@ -539,12 +541,12 @@ export function AskCard({
                     </span>
                   </label>
                 ))}
-                <input
+                <MentionField
                   className="imb-ask-other"
                   value={textByQuestion[q.id] ?? ""}
                   disabled={submitted || readonly}
-                  onChange={(e) => {
-                    applyText(q.id, e.target.value);
+                  onChange={(value) => {
+                    applyText(q.id, value);
                     applySelection(q.id, []);
                   }}
                   placeholder={t("Other (type a free-form answer)")}
@@ -577,11 +579,11 @@ export function AskCard({
                     </span>
                   </label>
                 ))}
-                <input
+                <MentionField
                   className="imb-ask-other"
                   value={textByQuestion[q.id] ?? ""}
                   disabled={submitted || readonly}
-                  onChange={(e) => applyText(q.id, e.target.value)}
+                  onChange={(value) => applyText(q.id, value)}
                   placeholder={t("Other (type a free-form answer)")}
                 />
               </div>
@@ -597,12 +599,13 @@ export function AskCard({
             <div className="imb-ask-supplement-title">
               {t("Additional notes (optional)")}
             </div>
-            <textarea
+            <MentionField
+              multiline
               className="imb-ask-supplement-input"
               value={supplement}
               disabled={submitted || readonly}
               maxLength={MAX_ANSWER_SUPPLEMENT_LENGTH}
-              onChange={(e) => applySupplement(e.target.value)}
+              onChange={applySupplement}
               placeholder={t(
                 "Anything you want to add beyond the questions above (optional)",
               )}

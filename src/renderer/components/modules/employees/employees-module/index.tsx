@@ -5,6 +5,7 @@ import {
 } from "@shared/constants/agent_tools";
 import { SettingKeys } from "@shared/constants/settings";
 import { isAutoSkillName } from "@shared/constants/skills";
+import { employeeMatchesQuery } from "@shared/employee-query";
 import { t } from "@shared/l10n";
 import type {
   Employee,
@@ -97,11 +98,7 @@ export function EmployeesModule(): React.JSX.Element {
     }));
     const needle = debouncedQuery.trim().toLowerCase();
     if (!needle) return source;
-    return source.filter(
-      (employee) =>
-        employee.name.toLowerCase().includes(needle) ||
-        employee.role.toLowerCase().includes(needle),
-    );
+    return source.filter((employee) => employeeMatchesQuery(employee, needle));
   }, [data.employees.items, debouncedQuery]);
 
   // Model options still come via IPC (models out of scope); loaded once.

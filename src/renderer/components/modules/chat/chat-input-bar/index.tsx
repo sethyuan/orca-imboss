@@ -27,23 +27,10 @@ import {
 } from "../composer-card";
 import { PendingComments } from "../pending-comments";
 import { displayTitle } from "../relative-time";
-import {
-  RefPopup,
-  type RefCandidate,
-  type RefTrigger,
-} from "../../../ref-popup";
+import { RefPopup, type RefCandidate } from "../../../ref-popup";
 import { usePromptPicker } from "../../../../hooks/use-prompt-picker";
+import { useEmployeeMention } from "../../../../hooks/use-employee-mention";
 
-/**
- * The chat-only reference triggers (`@` employees, `#` task groups), in match
- * order. Both are only recognised at the start of the line or after whitespace
- * (see `TRIGGER_PATTERNS`), so a `@` inside an email address or a `#` inside a
- * tag never opens a popup.
- *
- * `/` (custom prompts) is not here: it belongs to both composers and lives in
- * `usePromptPicker`.
- */
-type MentionTrigger = Exclude<RefTrigger, "/">;
 /**
  * How long a post-send notice stays. Long enough to be read after the message
  * lands, short enough that it is gone before the boss types the next one (a line
@@ -51,16 +38,14 @@ type MentionTrigger = Exclude<RefTrigger, "/">;
  */
 const NOTICE_MS = 6000;
 
-const REF_TRIGGERS: readonly MentionTrigger[] = ["@", "#"];
-
 /**
- * `<trigger>query-to-the-caret`, anchored at the caret. The query class excludes
- * whitespace and the trigger itself, so the whole reference stays one token.
+ * `#query-to-the-caret`, anchored at the caret. Only recognised at the start of
+ * the line or after whitespace, so a `#` inside a tag never opens a popup.
+ *
+ * `@` (employees) is the shared `useEmployeeMention`; `/` (custom prompts)
+ * belongs to both composers and lives in `usePromptPicker`.
  */
-const TRIGGER_PATTERNS: Record<MentionTrigger, RegExp> = {
-  "@": /(?:^|\s)@([^\s@]*)$/,
-  "#": /(?:^|\s)#([^\s#]*)$/,
-};
+const TASK_CHAT_TRIGGER_PATTERN = /(?:^|\s)#([^\s#]*)$/;
 
 /**
  * One-shot "reset this composer" request, minted by the chat module right after
@@ -222,22 +207,36 @@ export function ChatInputBar({
   const [projectsMenuOpen, setProjectsMenuOpen] = useState(false);
   const [projects, setProjects] = useState<CommonProject[]>([]);
 
-  // Reference popups: one state says which trigger is live, so `@` and `#`
-  // can never both be open (a single overlay slot, and `ArrowDown` must move
-  // exactly one list).
-  const [refTrigger, setRefTrigger] = useState<MentionTrigger | null>(null);
-  const [refQuery, setRefQuery] = useState("");
-  const [refIndex, setRefIndex] = useState(0);
-  // Caret span of the typed trigger token (from the `@`/`#` up to the caret),
-  // replaced as a whole when a candidate is picked.
-  const [refCaret, setRefCaret] = useState({ start: 0, end: 0 });
+  // `@` employees: shared with the ask card's answer fields (see
+  // `useEmployeeMention`). `#` task groups stay chat-only, below.
+  const mention = useEmployeeMention({
+    enabled: mentions,
+    readTarget: () => {
+      const textarea = cardRef.current?.textarea() ?? null;
+      return textarea === null
+        ? null
+        : {
+            value: textarea.value,
+            caret: textarea.selectionStart ?? textarea.value.length,
+          };
+    },
+    writeTarget: (value, caret) => cardRef.current?.setText(value, caret),
+  });
+
+  // `#` task-group popup: one state says whether it is live, so it and the
+  // `@` / `/` pickers can never be open at once (a single overlay slot, and
+  // `ArrowDown` must move exactly one list).
+  const [hashOpen, setHashOpen] = useState(false);
+  const [hashQuery, setHashQuery] = useState("");
+  const [hashIndex, setHashIndex] = useState(0);
+  // Caret span of the typed `#query` token, replaced as a whole when a task
+  // group is picked.
+  const [hashSpan, setHashSpan] = useState({ start: 0, end: 0 });
 
   // `/` custom prompts: shared with the employee-session composer, so the two
   // composers cannot drift (see `usePromptPicker`). Only one popup can be open
   // — a `@` / `#` token and a leading `/` cannot match the same caret.
   const promptPicker = usePromptPicker(cardRef);
-
-  const allEmployees = snap.data.employees.items;
 
   // Task groups of this conversation: loaded when the `#` popup opens (so a
   // group created since the last look is pickable without remounting the
@@ -245,7 +244,7 @@ export function ChatInputBar({
   const [taskChats, setTaskChats] = useState<ChatSummary[]>([]);
   const [taskChatsLoading, setTaskChatsLoading] = useState(false);
   useEffect(() => {
-    if (!mentions || refTrigger !== "#") return;
+    if (!mentions || !hashOpen) return;
     let alive = true;
     setTaskChatsLoading(true);
     void imb.chats
@@ -269,27 +268,11 @@ export function ChatInputBar({
     return () => {
       alive = false;
     };
-  }, [mentions, refTrigger, chatId]);
+  }, [mentions, hashOpen, chatId]);
 
-  const candidates = useMemo<RefCandidate[]>(() => {
-    if (refTrigger === null) return [];
-    const q = refQuery.toLowerCase().trim();
-    if (refTrigger === "@") {
-      return allEmployees
-        .filter(
-          (e) =>
-            q.length === 0 ||
-            e.name.toLowerCase().includes(q) ||
-            e.role.toLowerCase().includes(q) ||
-            String(e.id).includes(q),
-        )
-        .map((e) => ({
-          kind: "employee" as const,
-          id: e.id,
-          name: e.name,
-          role: e.role,
-        }));
-    }
+  const hashCandidates = useMemo<RefCandidate[]>(() => {
+    if (!hashOpen) return [];
+    const q = hashQuery.toLowerCase().trim();
     // `#`: the task groups this conversation spawned, most recently active
     // first (main sorts them). The current chat can never be one of them —
     // main filters by `from_chat_id` — but the id check keeps a stale list from
@@ -306,7 +289,7 @@ export function ChatInputBar({
         // rendering sane if that ever changes.
         fromChatId: chat.fromChatId ?? chatId,
       }));
-  }, [refTrigger, refQuery, allEmployees, taskChats, chatId]);
+  }, [hashOpen, hashQuery, taskChats, chatId]);
   // A brand-new chat resets the composer's transient UI and lands the caret in
   // the input. Only an explicit request does this: a plain `chatId` change (a
   // chat switch) must never reset anything, because the draft — text *and*
@@ -463,102 +446,104 @@ export function ChatInputBar({
   };
 
   /**
-   * Reference keys are handled before the card's Enter-to-send. `true` means
-   * the key was consumed by the popup.
-   *
-   * An open popup with no candidates consumes nothing but `Escape`: `Enter`
-   * must still send and every character must still be typed, so an empty list
-   * can never swallow the boss's input.
+   * The `#` task-group popup's keys; `true` means the key was consumed. An
+   * open list with no candidates consumes nothing but `Escape`, so `Enter`
+   * still sends and every character is still typed.
    */
-  const onKeyDown = (
+  const onHashKeyDown = (
     event: React.KeyboardEvent<HTMLTextAreaElement>,
   ): boolean => {
-    if (refTrigger === null) return promptPicker.onKeyDown(event);
     if (event.key === "Escape") {
       event.preventDefault();
-      setRefTrigger(null);
+      setHashOpen(false);
       return true;
     }
-    if (candidates.length === 0) return false;
+    if (hashCandidates.length === 0) return false;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setRefIndex((i) => (i + 1) % candidates.length);
+      setHashIndex((i) => (i + 1) % hashCandidates.length);
       return true;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      setRefIndex((i) => (i - 1 + candidates.length) % candidates.length);
+      setHashIndex(
+        (i) => (i - 1 + hashCandidates.length) % hashCandidates.length,
+      );
       return true;
     }
     if (event.key === "Enter" || event.key === "Tab") {
       event.preventDefault();
-      const chosen = candidates[refIndex] ?? candidates[0];
-      if (chosen) insertRef(chosen);
+      const chosen = hashCandidates[hashIndex] ?? hashCandidates[0];
+      if (chosen) insertHash(chosen);
       return true;
     }
     return false;
   };
 
   /**
-   * Open / close the mention popup for the token the caret sits in. `@` is
-   * tried before `#`; only one of them can match a given caret position because
-   * the trigger characters differ.
+   * Reference keys are handled before the card's Enter-to-send. `true` means
+   * the key was consumed by the popup; the one popup that is open owns the key.
    */
-  const checkRefTrigger = (val: string, cursor: number): void => {
-    // A direct chat has no mention semantics: `@` / `#` stay plain text there
+  const onKeyDown = (
+    event: React.KeyboardEvent<HTMLTextAreaElement>,
+  ): boolean => {
+    if (mention.trigger !== null) return mention.onKeyDown(event);
+    if (hashOpen) return onHashKeyDown(event);
+    return promptPicker.onKeyDown(event);
+  };
+
+  /** Open / close the `#` task-group popup for the token the caret sits in. */
+  const checkHashTrigger = (val: string, cursor: number): void => {
+    // A direct chat has no reference semantics: `#` stays plain text there
     // (the `/` prompt list lives in `usePromptPicker` and is offered anyway).
     if (!mentions) {
-      setRefTrigger(null);
+      setHashOpen(false);
       return;
     }
-    const before = val.slice(0, cursor);
-    for (const trigger of REF_TRIGGERS) {
-      const match = TRIGGER_PATTERNS[trigger].exec(before);
-      if (!match) continue;
-      // `match[0]` also contains the leading whitespace (or nothing at line
-      // start); the token starts at the trigger character itself.
-      const atStart =
-        (match.index ?? 0) + (match[0].startsWith(trigger) ? 0 : 1);
-      setRefTrigger(trigger);
-      setRefQuery(match[1]);
-      setRefCaret({ start: atStart, end: cursor });
-      setRefIndex(0);
+    const match = TASK_CHAT_TRIGGER_PATTERN.exec(val.slice(0, cursor));
+    if (match === null) {
+      setHashOpen(false);
       return;
     }
-    setRefTrigger(null);
+    // `match[0]` also contains the leading whitespace (or nothing at line
+    // start); the token starts at the `#` itself.
+    const atStart = (match.index ?? 0) + (match[0].startsWith("#") ? 0 : 1);
+    setHashOpen(true);
+    setHashQuery(match[1]);
+    setHashSpan({ start: atStart, end: cursor });
+    setHashIndex(0);
   };
 
   const onCaretMove = (): void => {
+    mention.onCaretMove();
     const textarea = cardRef.current?.textarea() ?? null;
     if (textarea) {
-      checkRefTrigger(textarea.value, textarea.selectionStart ?? 0);
+      checkHashTrigger(textarea.value, textarea.selectionStart ?? 0);
     }
     promptPicker.onCaretMove();
   };
 
   /**
-   * Replace the typed trigger token with the candidate's reference.
-   *
-   * The message gets the **name alone**, wrapped in backticks: `` `名字` ``
-   * (`shared/ref-names.ts`). The trigger character is not written — it only
-   * opened the popup — and the backticks are what keep a name with spaces one
-   * token (`@John Doe` could not be told apart from `@John` plus prose). A
-   * trailing space is added so typing continues outside the reference, unless
-   * the text already continues with whitespace there.
+   * Replace the typed `#query` token with the task group's reference: its
+   * title as an inline code span (`` `标题` ``, `shared/ref-names.ts`) plus a
+   * trailing space unless the text already continues with whitespace.
    */
-  const insertRef = (candidate: RefCandidate): void => {
-    if (candidate.kind === "prompt") return;
+  const insertHash = (candidate: RefCandidate): void => {
+    if (candidate.kind !== "taskChat") return;
     const card = cardRef.current;
     // The textarea is uncontrolled: the DOM owns the live value, so rebuild the
     // text from it rather than from the (possibly one frame stale) snapshot.
     const prevText = card?.textarea()?.value ?? text;
-    const rest = prevText.slice(refCaret.end);
-    const tag = refTagName(candidate) + (/^\s/.test(rest) ? "" : " ");
-    const nextText = prevText.slice(0, refCaret.start) + tag + rest;
-    const newCursor = refCaret.start + tag.length;
+    const rest = prevText.slice(hashSpan.end);
+    const tag =
+      wrapRefName(displayTitle(candidate.title), candidate.id) +
+      (/^\s/.test(rest) ? "" : " ");
     // Writing through the card updates both the DOM value and the draft.
-    card?.setText(nextText, newCursor);
-    setRefTrigger(null);
+    card?.setText(
+      prevText.slice(0, hashSpan.start) + tag + rest,
+      hashSpan.start + tag.length,
+    );
+    setHashOpen(false);
   };
 
   const binding: ComposerDraftBinding = {
@@ -630,49 +615,48 @@ export function ChatInputBar({
           />
         ),
       }}
-      // One overlay slot for all three triggers. `@` / `#` (mention popup) win
-      // when open; otherwise the `/` prompt list may be showing — including in a
-      // direct chat, where `mentions` is off.
+      // One overlay slot for all three triggers. `@` / `#` (reference popups)
+      // win when open; otherwise the `/` prompt list may be showing — including
+      // in a direct chat, where `mentions` is off.
       overlay={
         <RefPopup
-          trigger={refTrigger ?? promptPicker.trigger}
+          trigger={
+            mention.trigger ?? (hashOpen ? "#" : null) ?? promptPicker.trigger
+          }
           candidates={
-            refTrigger !== null ? candidates : promptPicker.candidates
+            mention.trigger !== null
+              ? mention.candidates
+              : hashOpen
+                ? hashCandidates
+                : promptPicker.candidates
           }
-          selectedIndex={refTrigger !== null ? refIndex : promptPicker.index}
-          onSelect={(candidate) =>
-            refTrigger !== null
-              ? insertRef(candidate)
-              : promptPicker.insert(candidate)
+          selectedIndex={
+            mention.trigger !== null
+              ? mention.index
+              : hashOpen
+                ? hashIndex
+                : promptPicker.index
           }
-          onHoverIndex={
-            refTrigger !== null ? setRefIndex : promptPicker.setIndex
-          }
-          loading={
-            (refTrigger === "#" && taskChatsLoading) || promptPicker.loading
-          }
+          onSelect={(candidate) => {
+            if (mention.trigger !== null) mention.insert(candidate);
+            else if (hashOpen) insertHash(candidate);
+            else promptPicker.insert(candidate);
+          }}
+          onHoverIndex={(index) => {
+            if (mention.trigger !== null) mention.setIndex(index);
+            else if (hashOpen) setHashIndex(index);
+            else promptPicker.setIndex(index);
+          }}
+          loading={(hashOpen && taskChatsLoading) || promptPicker.loading}
         />
       }
       onKeyDown={onKeyDown}
       onTextChanged={(value, caret) => {
-        checkRefTrigger(value, caret);
+        mention.onTextChanged(value, caret);
+        checkHashTrigger(value, caret);
         promptPicker.onTextChanged(value, caret);
       }}
       onCaretMove={onCaretMove}
     />
   );
-}
-
-/**
- * The text a candidate contributes to the message: its name as an inline code
- * span, `` `名字` `` (see `shared/ref-names.ts` for the normalization rules and
- * why the trigger character is not part of it).
- */
-function refTagName(candidate: RefCandidate): string {
-  if (candidate.kind === "prompt") return candidate.name;
-  const raw =
-    candidate.kind === "employee"
-      ? candidate.name || candidate.role || String(candidate.id)
-      : displayTitle(candidate.title);
-  return wrapRefName(raw, candidate.id);
 }

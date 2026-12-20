@@ -1,3 +1,4 @@
+import { employeeMatchesQuery } from "@shared/employee-query";
 import { t } from "@shared/l10n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { appStore, useApp } from "../../../../../app-store";
@@ -30,7 +31,8 @@ import "./index.css";
  *
  * The list is a `Select` (the app's one combobox: portaled shared menu surface,
  * keyboard + Escape + popup layer) with its searchable panel: the filter matches
- * the **name** (option label) and the **role** (option note), case-insensitive.
+ * the **name** (option label — literally and by pinyin) and the **role** (option
+ * note), like every employee search box in the app.
  */
 export function EmployeeChatPicker(): React.JSX.Element {
   const { data } = useApp();
@@ -101,6 +103,14 @@ export function EmployeeChatPicker(): React.JSX.Element {
           disabled={loading || empty || busy}
           variant="icon"
           searchable
+          // Same matching rule as the other employee search boxes: the option's
+          // own texts (label = name or its "Unnamed" fallback, note = role).
+          filterOption={(option, query) =>
+            employeeMatchesQuery(
+              { name: option.label, role: option.note ?? "" },
+              query,
+            )
+          }
           // Hover reveals the list; the panel opens upward over the chat list.
           openOnHover
           searchPlaceholder={t("Search employees")}

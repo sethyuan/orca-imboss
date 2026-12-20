@@ -61,6 +61,12 @@ export interface RefPopupProps {
    * an empty result before it has one.
    */
   loading?: boolean;
+  /**
+   * Fixed offsets for a popup a caller positions itself (a field inside a
+   * scrolling thread). When given, the popup is drawn `position: fixed` at these
+   * offsets instead of the default placement above the composer card.
+   */
+  style?: React.CSSProperties;
 }
 
 /** The label a candidate is drawn with (employees may have no name). */
@@ -90,8 +96,13 @@ export function RefPopup({
   onSelect,
   onHoverIndex,
   loading = false,
+  style,
 }: RefPopupProps): React.JSX.Element | null {
   const listRef = useRef<HTMLDivElement>(null);
+  const popupClass = cls(
+    "imb-ref-popup",
+    style !== undefined && "imb-ref-popup-anchored",
+  );
 
   // Auto-scroll the selected option into view during keyboard navigation.
   useEffect(() => {
@@ -110,7 +121,7 @@ export function RefPopup({
     // an empty popup that says "no results" while loading would be a lie.
     if (loading) return null;
     return (
-      <div className="imb-ref-popup" ref={listRef}>
+      <div className={popupClass} style={style} ref={listRef}>
         <div className="imb-ref-empty">
           {trigger === "@"
             ? t("No employees found")
@@ -123,7 +134,7 @@ export function RefPopup({
   }
 
   return (
-    <div className="imb-ref-popup" ref={listRef} role="listbox">
+    <div className={popupClass} style={style} ref={listRef} role="listbox">
       {candidates.map((candidate, index) => {
         const isSelected = index === selectedIndex;
         const name = candidateName(candidate);
@@ -137,6 +148,9 @@ export function RefPopup({
             aria-selected={isSelected}
             data-ref-kind={candidate.kind}
             onClick={() => onSelect(candidate)}
+            // Keep focus in the field: its blur closes the popup, which would
+            // otherwise unmount this row before the click lands.
+            onMouseDown={(event) => event.preventDefault()}
             onMouseEnter={() => onHoverIndex?.(index)}
           >
             <div className="imb-ref-avatar">
