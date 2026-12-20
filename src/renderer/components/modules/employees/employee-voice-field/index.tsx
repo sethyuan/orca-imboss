@@ -41,7 +41,6 @@ export function EmployeeVoiceField({
   return (
     <Field
       label={t("Speaking voice")}
-      htmlFor={fieldId}
       hint={
         voiceList !== null
           ? t(
