@@ -297,7 +297,9 @@ export class IntegrationManager {
     const command =
       message.media.length === 0 ? parseCommand(message.text) : null;
     if (command !== null) {
-      handleCommand(platform, message, command);
+      handleCommand(platform, message, command, (text, context) =>
+        this.replyToPlatform(platform, message, text, context),
+      );
       return;
     }
     const chatId = this.resolveChat(platform, message);
@@ -437,6 +439,33 @@ export class IntegrationManager {
       ...(source.context ? { replyContext: source.context } : {}),
     };
     void this.forward(adapter, source.platform, session, text, attachments);
+  }
+
+  /**
+   * Send a slash command's reply straight to the platform. Command replies are
+   * control output, never conversation: no message row is written, so they
+   * neither bump unread nor show up in a chat's history or preview.
+   */
+  private replyToPlatform(
+    platform: IntegrationPlatform,
+    message: InboundMessage,
+    text: string,
+    context: string | null,
+  ): void {
+    if (text.length === 0) return;
+    const adapter = this.adapters.get(platform);
+    if (!adapter) return;
+    const session: AdapterSession = {
+      sessionId: message.sessionId,
+      ...(context ? { replyContext: context } : {}),
+    };
+    void adapter.sendText(session, text).catch((err) => {
+      console.error(
+        `[integrations:${platform}] failed to send a command reply:`,
+        errorMessage(err),
+      );
+      this.setStatus(platform, { state: "error", detail: errorMessage(err) });
+    });
   }
 
   /**

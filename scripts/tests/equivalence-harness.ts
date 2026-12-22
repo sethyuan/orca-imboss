@@ -144,8 +144,21 @@ import {
   deleteChats,
   getChat,
   listChatSummaries,
+  listRootChatsForCommand,
   listTaskGroupsOf,
 } from "../../src/main/db/chats";
+import {
+  findChatBySession,
+  getChatSource,
+  rebindChatSource,
+  setChatSource,
+} from "../../src/main/db/integrations";
+import {
+  formatChatList,
+  handleCommand,
+  parseCommand,
+} from "../../src/main/integrations/commands";
+import { t } from "../../src/shared/l10n";
 import type { ChatSearchHit } from "../../src/main/db/chat-search";
 import { getReadCursor } from "../../src/main/db/read-cursors";
 import {
@@ -1435,6 +1448,12 @@ async function main(): Promise<void> {
     // employee / keyword / kind / time window, and `imb_read_chat` (`full`)
     // reads any of them without touching the read cursor.
     await runChatSearchChecks();
+
+    // IM slash commands: `/chat` lists the bound conversation and the top root
+    // chats, `/chat <n>` moves the binding. Pure parsing/formatting plus the
+    // real command path against the DB (replies never stored, binding moved
+    // atomically, conflicts refused).
+    runImChatCommandChecks();
 
     const server = await startRpcServer({
       config: { listen: "127.0.0.1:0", token: TOKEN, dataRoot, tls: null },
@@ -4772,6 +4791,384 @@ async function runChatSearchChecks(): Promise<void> {
     String(searchTool.description).includes("narrow the search"),
     searchTool.description,
   );
+}
+
+function runImChatCommandChecks(): void {
+  const db = getDB();
+  const createdIds: number[] = [];
+  const track = (id: number): number => {
+    createdIds.push(id);
+    return id;
+  };
+  const countMessages = (chatId: number): number =>
+    (
+      db
+        .prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_id = ?")
+        .get(chatId) as { n: number }
+    ).n;
+  const rawBinding = (chatId: number) =>
+    db
+      .prepare(
+        "SELECT source, source_session, source_context FROM chats WHERE id = ?",
+      )
+      .get(chatId) as {
+      source: string | null;
+      source_session: string | null;
+      source_context: string | null;
+    };
+
+  try {
+    // --- parseCommand: text rules ---------------------------------------
+    const switchIndex = (text: string): number | null => {
+      const command = parseCommand(text);
+      return command?.name === "chat-switch" ? command.index : null;
+    };
+    check(
+      "/chat, /chats and /对话 list the conversations",
+      parseCommand("/chat")?.name === "chat-list" &&
+        parseCommand("/chats")?.name === "chat-list" &&
+        parseCommand("/对话")?.name === "chat-list",
+    );
+    check(
+      "command matching is ASCII case-insensitive and tolerates padding",
+      parseCommand("  /CHAT  ")?.name === "chat-list" &&
+        parseCommand("/Chats 3")?.name === "chat-switch",
+    );
+    check(
+      "/chat <n> parses the index across whitespace variants",
+      switchIndex("/chat 3") === 3 &&
+        switchIndex("/chats 12") === 12 &&
+        switchIndex("/对话\t2") === 2 &&
+        switchIndex("/chat\u300020") === 20,
+    );
+    check(
+      "invalid /chat arguments become chat-invalid (never an ordinary message)",
+      parseCommand("/chat abc")?.name === "chat-invalid" &&
+        parseCommand("/chat 0")?.name === "chat-invalid" &&
+        parseCommand("/chat 01")?.name === "chat-invalid" &&
+        parseCommand("/chat 1 2")?.name === "chat-invalid" &&
+        parseCommand("/chat 1000")?.name === "chat-invalid" &&
+        parseCommand("/chat ３")?.name === "chat-invalid" &&
+        parseCommand("/chat -1")?.name === "chat-invalid",
+    );
+    check(
+      "/new is unchanged: no argument allowed",
+      parseCommand("/new")?.name === "new" &&
+        parseCommand("/新对话")?.name === "new" &&
+        parseCommand("/new hello") === null,
+    );
+    check(
+      "non-commands fall through untouched",
+      parseCommand("/chat@bot") === null &&
+        parseCommand("／chat") === null &&
+        parseCommand("hello /chat") === null &&
+        parseCommand("   ") === null,
+    );
+
+    // --- formatChatList: reply text -------------------------------------
+    const emptyReply = formatChatList("", []);
+    check(
+      "an empty list still reports the bound conversation and no chats",
+      emptyReply.startsWith(
+        t("Current conversation: ${title}", { title: t("New Chat") }),
+      ) &&
+        emptyReply.includes(t("No conversations.")) &&
+        !emptyReply.includes(t("Conversations:")),
+      emptyReply,
+    );
+    const longTitle = "a".repeat(45);
+    const listedReply = formatChatList("Bound", [
+      { id: 1, title: longTitle, pinned: true },
+      { id: 2, title: "", pinned: false },
+      { id: 3, title: "Third", pinned: false },
+    ]);
+    check(
+      "list entries are numbered, untitled chats fall back, long titles cut at 40 chars",
+      listedReply.includes(t("Conversations:")) &&
+        listedReply.includes(`1. ${"a".repeat(40)}…`) &&
+        listedReply.includes(`2. ${t("New Chat")}`) &&
+        listedReply.includes("3. Third"),
+      listedReply,
+    );
+    const emojiReply = formatChatList("", [
+      { id: 1, title: "😀".repeat(41), pinned: false },
+    ]);
+    check(
+      "truncation never splits a surrogate pair",
+      emojiReply.includes(`1. ${"😀".repeat(40)}…`),
+      emojiReply,
+    );
+
+    // --- listRootChatsForCommand: scope, ordering, cap -------------------
+    const empId = createEmployee({
+      name: "Harness IM Direct Employee",
+      role: "Tester",
+    }).id;
+    const rootPinned = createChat("Harness IM Pinned", [0]);
+    const rootNew = createChat("Harness IM New", [0]);
+    const rootOld = createChat("Harness IM Old", [0]);
+    const rootUntitled = createChat("", [0]);
+    const group = createChat("Harness IM Group", [0], {
+      fromChatId: rootNew.id,
+    });
+    const direct = createChat("Harness IM Direct Chat", [empId], {
+      directEmployeeId: empId,
+    });
+    for (const chat of [
+      rootPinned,
+      rootNew,
+      rootOld,
+      rootUntitled,
+      group,
+      direct,
+    ]) {
+      track(chat.id);
+    }
+    const setActivity = db.prepare(
+      "UPDATE chats SET last_message_at = ?, pinned = ? WHERE id = ?",
+    );
+    setActivity.run(9_000_000_000, 1, rootPinned.id);
+    setActivity.run(9_000_000_200, 0, rootUntitled.id);
+    setActivity.run(9_000_000_100, 0, rootNew.id);
+    setActivity.run(9_000_000_050, 0, rootOld.id);
+
+    const listed = listRootChatsForCommand(50);
+    const listedIds = listed.map((chat) => chat.id);
+    const position = (id: number): number => listedIds.indexOf(id);
+    check(
+      "root chats sort pinned first, then newest activity, then newest id",
+      position(rootPinned.id) >= 0 &&
+        position(rootPinned.id) < position(rootUntitled.id) &&
+        position(rootUntitled.id) < position(rootNew.id) &&
+        position(rootNew.id) < position(rootOld.id),
+      JSON.stringify(listed.map((chat) => chat.title)),
+    );
+    check(
+      "task groups and employee direct chats are not offered",
+      !listedIds.includes(group.id) && !listedIds.includes(direct.id),
+    );
+    check(
+      "empty titles come back as empty strings (fallback happens in the reply)",
+      listed.some((chat) => chat.id === rootUntitled.id && chat.title === ""),
+    );
+    const fillerIds: number[] = [];
+    for (let i = 0; i < 21; i += 1) {
+      const filler = createChat(`Harness IM Filler ${i}`, [0]);
+      track(filler.id);
+      setActivity.run(9_000_100_000 + i, 0, filler.id);
+      fillerIds.push(filler.id);
+    }
+    const capped = listRootChatsForCommand();
+    const wide = listRootChatsForCommand(50);
+    check(
+      "the /chat list stops at 20 entries",
+      capped.length === 20 &&
+        capped.every((chat, index) => chat.id === wide[index].id),
+      String(capped.length),
+    );
+    deleteChats(fillerIds);
+
+    // --- rebindChatSource: atomic move + conflicts -----------------------
+    const bindA = createChat("Harness IM Bind A", [0]);
+    const bindB = createChat("Harness IM Bind B", [0]);
+    const bindC = createChat("Harness IM Bind C", [0]);
+    const bindD = createChat("Harness IM Bind D", [0]);
+    const bindE = createChat("Harness IM Bind E", [0]);
+    for (const chat of [bindA, bindB, bindC, bindD, bindE]) track(chat.id);
+    const session = `im-session-${randomUUID()}`;
+    const otherSession = `im-session-${randomUUID()}`;
+
+    const firstBind = rebindChatSource("telegram", session, bindA.id, "ctx-a");
+    check(
+      "rebinding an unbound root chat binds it and keeps the credential",
+      firstBind.status === "switched" &&
+        firstBind.previousChatId === null &&
+        getChatSource(bindA.id)?.platform === "telegram" &&
+        getChatSource(bindA.id)?.session === session &&
+        getChatSource(bindA.id)?.context === "ctx-a",
+    );
+    const moveBind = rebindChatSource("telegram", session, bindB.id, "ctx-b");
+    const rawA = rawBinding(bindA.id);
+    check(
+      "switching detaches the previous chat and binds the target",
+      moveBind.status === "switched" &&
+        moveBind.previousChatId === bindA.id &&
+        getChatSource(bindA.id) === null &&
+        rawA.source === null &&
+        rawA.source_session === null &&
+        rawA.source_context === null &&
+        getChatSource(bindB.id)?.session === session &&
+        getChatSource(bindB.id)?.context === "ctx-b",
+      JSON.stringify(rawA),
+    );
+    check(
+      "switching to the already bound chat is a no-op",
+      rebindChatSource("telegram", session, bindB.id, "ctx-b").status ===
+        "unchanged" && getChatSource(bindB.id)?.session === session,
+    );
+    setChatSource(bindC.id, "qq", otherSession, "ctx-c");
+    const conflictOther = rebindChatSource("telegram", session, bindC.id, null);
+    check(
+      "a chat bound to another platform is refused, not stolen",
+      conflictOther.status === "conflict" &&
+        getChatSource(bindC.id)?.platform === "qq" &&
+        getChatSource(bindC.id)?.session === otherSession &&
+        getChatSource(bindB.id)?.session === session,
+    );
+    setChatSource(bindD.id, "telegram", otherSession, null);
+    const conflictSession = rebindChatSource(
+      "telegram",
+      session,
+      bindD.id,
+      null,
+    );
+    check(
+      "a chat bound to another IM conversation on the same platform is refused",
+      conflictSession.status === "conflict" &&
+        getChatSource(bindD.id)?.session === otherSession &&
+        getChatSource(bindB.id)?.session === session,
+    );
+    check(
+      "task groups, direct chats and missing ids are unavailable",
+      rebindChatSource("telegram", session, group.id, null).status ===
+        "unavailable" &&
+        rebindChatSource("telegram", session, direct.id, null).status ===
+          "unavailable" &&
+        rebindChatSource("telegram", session, 999_999_999, null).status ===
+          "unavailable" &&
+        getChatSource(bindB.id)?.session === session,
+    );
+    const emptyCtx = rebindChatSource("telegram", session, bindE.id, "");
+    check(
+      "an empty reply credential is stored as null",
+      emptyCtx.status === "switched" &&
+        getChatSource(bindE.id)?.context === null,
+      JSON.stringify(getChatSource(bindE.id)),
+    );
+
+    // --- handleCommand: the real command path ----------------------------
+    const cmdSession = `im-cmd-${randomUUID()}`;
+    const message = {
+      sessionId: cmdSession,
+      senderId: "owner-1",
+      senderName: "Boss",
+      text: "/chat",
+      replyContext: "ctx-cmd",
+      kind: "private" as const,
+      media: [],
+    };
+    const replies: Array<{ text: string; context: string | null }> = [];
+    const reply = (text: string, context: string | null): void => {
+      replies.push({ text, context });
+    };
+
+    handleCommand("telegram", message, { name: "chat-list" }, reply);
+    const boundId = findChatBySession("telegram", cmdSession);
+    if (boundId !== null) track(boundId);
+    check(
+      "a first /chat binds a fresh conversation and replies straight to the platform",
+      boundId !== null &&
+        replies.length === 1 &&
+        replies[0].context === "ctx-cmd" &&
+        replies[0].text.startsWith(
+          t("Current conversation: ${title}", { title: t("New Chat") }),
+        ) &&
+        replies[0].text.includes(t("Conversations:")) &&
+        /^1\. /m.test(replies[0].text),
+      replies[0]?.text,
+    );
+    check(
+      "command replies are never stored as messages",
+      boundId !== null && countMessages(boundId) === 0,
+    );
+
+    const top = listRootChatsForCommand()[0];
+    const topTitle = top.title.trim() || t("New Chat");
+    const topMessagesBefore = countMessages(top.id);
+    replies.length = 0;
+    handleCommand(
+      "telegram",
+      message,
+      { name: "chat-switch", index: 1 },
+      reply,
+    );
+    check(
+      "switching moves the binding to the listed chat and replies with its title",
+      replies.length === 1 &&
+        replies[0].text ===
+          t("Switched to conversation: ${title}", { title: topTitle }) &&
+        replies[0].context === "ctx-cmd" &&
+        findChatBySession("telegram", cmdSession) === top.id &&
+        (boundId === null || getChatSource(boundId) === null) &&
+        getChatSource(top.id)?.context === "ctx-cmd" &&
+        countMessages(top.id) === topMessagesBefore,
+      replies[0]?.text,
+    );
+
+    replies.length = 0;
+    handleCommand(
+      "telegram",
+      message,
+      { name: "chat-switch", index: 1 },
+      reply,
+    );
+    check(
+      "switching to the current conversation is a no-op reply",
+      replies.length === 1 &&
+        replies[0].text ===
+          t("Already in that conversation: ${title}", { title: topTitle }) &&
+        findChatBySession("telegram", cmdSession) === top.id,
+      replies[0]?.text,
+    );
+
+    replies.length = 0;
+    handleCommand(
+      "telegram",
+      message,
+      { name: "chat-switch", index: 999 },
+      reply,
+    );
+    check(
+      "an out-of-range index replies with the hint and leaves the binding alone",
+      replies.length === 1 &&
+        replies[0].text ===
+          t(
+            "Conversation ${index} does not exist. Send /chat to list conversations.",
+            {
+              index: "999",
+            },
+          ) &&
+        findChatBySession("telegram", cmdSession) === top.id,
+      replies[0]?.text,
+    );
+
+    replies.length = 0;
+    handleCommand("telegram", message, { name: "chat-invalid" }, reply);
+    check(
+      "a bad /chat argument replies with the usage hint",
+      replies.length === 1 &&
+        replies[0].text === t("Usage: /chat or /chat <number>"),
+      replies[0]?.text,
+    );
+
+    replies.length = 0;
+    handleCommand("telegram", message, { name: "new" }, reply);
+    const newBoundId = findChatBySession("telegram", cmdSession);
+    if (newBoundId !== null) track(newBoundId);
+    check(
+      "/new binds a fresh chat and replies without storing a message",
+      replies.length === 1 &&
+        replies[0].text === t("New conversation started.") &&
+        replies[0].context === "ctx-cmd" &&
+        newBoundId !== null &&
+        newBoundId !== top.id &&
+        getChatSource(top.id) === null &&
+        countMessages(newBoundId) === 0,
+      replies[0]?.text,
+    );
+  } finally {
+    deleteChats(createdIds);
+  }
 }
 
 function localDate(unixSeconds: number): string {

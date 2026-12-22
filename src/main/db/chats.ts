@@ -28,12 +28,17 @@ import { escapeLike, toFtsPhrase } from "./text-search";
 
 const MAX_QUERY_LENGTH = 200;
 
+/** One chat-list ordering for every list query (and the IM `/chat` command). */
+function chatListOrder(alias?: string): string {
+  const prefix = alias ? `${alias}.` : "";
+  return `${prefix}pinned DESC, ${prefix}last_message_at DESC, ${prefix}id DESC`;
+}
+
 export function listChats(): Chat[] {
   return (
     getDB()
       .prepare(
-        "SELECT * FROM chats WHERE from_chat_id IS NULL " +
-          "ORDER BY pinned DESC, last_message_at DESC, id DESC",
+        `SELECT * FROM chats WHERE from_chat_id IS NULL ORDER BY ${chatListOrder()}`,
       )
       .all() as ChatRow[]
   ).map(toChat);
@@ -62,6 +67,51 @@ export function getChat(id: number): Chat | null {
   const row = getDB().prepare("SELECT * FROM chats WHERE id = ?").get(id) as
     ChatRow | undefined;
   return row ? toChat(row) : null;
+}
+
+/** Chats offered by an IM `/chat` command reply. */
+export const MAX_IM_CHAT_COMMAND_LIST = 20;
+
+/** Upper bound for `listRootChatsForCommand` (defensive against callers). */
+const MAX_ROOT_CHAT_QUERY_LIMIT = 50;
+
+export interface RootChatListItem {
+  id: number;
+  title: string;
+  pinned: boolean;
+}
+
+/**
+ * Root conversations an IM `/chat` command lists (and may switch its binding
+ * to): assistant ↔ boss root chats, in the app's chat-list order, capped.
+ *
+ * Task groups are excluded by `from_chat_id`; employee direct chats are
+ * excluded too — an inbound IM message always runs the assistant, while a
+ * direct chat is staffed by its `direct_employee_id` session, so binding one
+ * would run the wrong agent in the wrong chat.
+ */
+export function listRootChatsForCommand(
+  limit: number = MAX_IM_CHAT_COMMAND_LIST,
+): RootChatListItem[] {
+  const safeLimit = Number.isFinite(limit)
+    ? Math.min(Math.max(Math.trunc(limit), 1), MAX_ROOT_CHAT_QUERY_LIMIT)
+    : MAX_IM_CHAT_COMMAND_LIST;
+  const rows = getDB()
+    .prepare(
+      "SELECT id, title, pinned FROM chats " +
+        "WHERE from_chat_id IS NULL AND direct_employee_id IS NULL " +
+        `ORDER BY ${chatListOrder()} LIMIT ?`,
+    )
+    .all(safeLimit) as Array<{
+    id: number;
+    title: string | null;
+    pinned: number | null;
+  }>;
+  return rows.map((row) => ({
+    id: row.id,
+    title: row.title ?? "",
+    pinned: (row.pinned ?? 0) === 1,
+  }));
 }
 
 /**
@@ -121,7 +171,7 @@ export function listChatSummaries(): ChatSummary[] {
     .prepare(
       `${CHAT_SUMMARY_SELECT}
        WHERE c.from_chat_id IS NULL
-       ORDER BY c.pinned DESC, c.last_message_at DESC, c.id DESC`,
+       ORDER BY ${chatListOrder("c")}`,
     )
     .all(...PREVIEW_SKIP_KINDS) as ChatSummaryRow[];
   return toChatSummaries(rows);
@@ -252,7 +302,7 @@ export function listChatSummariesPage(
     .prepare(
       `${CHAT_SUMMARY_SELECT}
        WHERE ${conditions.join(" AND ")}
-       ORDER BY c.pinned DESC, c.last_message_at DESC, c.id DESC
+       ORDER BY ${chatListOrder("c")}
        LIMIT ?`,
     )
     .all(...PREVIEW_SKIP_KINDS, ...params, limit + 1) as ChatSummaryRow[];

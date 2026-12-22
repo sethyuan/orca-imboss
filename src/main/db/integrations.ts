@@ -89,6 +89,70 @@ export function detachChatSource(chatId: number): void {
     .run(chatId);
 }
 
+export type RebindOutcome =
+  | { status: "switched"; previousChatId: number | null }
+  | { status: "unchanged" }
+  /** Target chat is missing, a task group, or an employee direct chat. */
+  | { status: "unavailable" }
+  /** Target chat already belongs to another (platform, session). */
+  | { status: "conflict" };
+
+/**
+ * Move a conversation's IM binding onto another root chat in one transaction:
+ * the old chat is detached first so the partial unique index on
+ * `(source, source_session)` is never violated, and the validations run inside
+ * the same transaction so nothing can slip in between.
+ *
+ * `context` is the reply credential for the target (`null` when unknown); an
+ * empty string is stored as `null` rather than as a useless token.
+ */
+export function rebindChatSource(
+  platform: IntegrationPlatform,
+  session: string,
+  targetChatId: number,
+  context: string | null,
+): RebindOutcome {
+  if (!isPlatform(platform) || session.length === 0) {
+    return { status: "unavailable" };
+  }
+  if (!Number.isSafeInteger(targetChatId) || targetChatId <= 0) {
+    return { status: "unavailable" };
+  }
+  const safeContext =
+    typeof context === "string" && context.length > 0 ? context : null;
+  const db = getDB();
+  return db.transaction((): RebindOutcome => {
+    const target = db
+      .prepare(
+        "SELECT from_chat_id AS fromChatId, direct_employee_id AS directEmployeeId, " +
+          "source, source_session AS sourceSession FROM chats WHERE id = ?",
+      )
+      .get(targetChatId) as
+      | {
+          fromChatId: number | null;
+          directEmployeeId: number | null;
+          source: string | null;
+          sourceSession: string | null;
+        }
+      | undefined;
+    if (!target) return { status: "unavailable" };
+    if (target.fromChatId !== null || target.directEmployeeId !== null) {
+      return { status: "unavailable" };
+    }
+    if (
+      target.source !== null &&
+      (target.source !== platform || target.sourceSession !== session)
+    ) {
+      return { status: "conflict" };
+    }
+    const previousChatId = findChatBySession(platform, session);
+    if (previousChatId === targetChatId) return { status: "unchanged" };
+    if (previousChatId !== null) detachChatSource(previousChatId);
+    setChatSource(targetChatId, platform, session, safeContext);
+    return { status: "switched", previousChatId };
+  })();
+}
+
 /**
  * Refresh the stored per-conversation reply credential. `context === null`
  * clears it; an empty string is ignored (never overwrite a good token with a
