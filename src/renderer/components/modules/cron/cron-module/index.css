@@ -133,6 +133,38 @@
   gap: 8px;
 }
 
+.imb-cron-employee {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--imb-accent);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.imb-cron-employee-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Only the name is the link text; the muted id stays untouched. */
+.imb-cron-employee:hover .imb-cron-employee-name {
+  text-decoration: underline;
+}
+
+.imb-cron-employee:focus-visible {
+  outline: none;
+  box-shadow: var(--imb-focus-ring);
+  border-radius: var(--imb-radius-sm);
+}
+
 .imb-cron-id {
   font-family: var(--imb-font-mono);
   font-size: var(--imb-text-xs);

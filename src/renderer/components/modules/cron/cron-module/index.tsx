@@ -136,6 +136,16 @@ export function CronModule(): React.JSX.Element {
 
   const selected = filtered.find((job) => job.id === selectedId) ?? null;
 
+  // A job outlives a soft-deleted employee, so the owning employee may be
+  // missing from the roster (`employees:list` excludes `disabled = 1`). Only a
+  // resolved employee can be linked: jumping to an id the Employees module
+  // cannot select would leave the pending `focusEmployeeId` behind.
+  const selectedEmployee =
+    selected === null
+      ? null
+      : (data.employees.items.find((e) => e.id === selected.employeeId) ??
+        null);
+
   const replaceJob = useCallback((updated: CronJobInfo): void => {
     setJobs((prev) =>
       prev.map((job) => (job.id === updated.id ? updated : job)),
@@ -314,11 +324,29 @@ export function CronModule(): React.JSX.Element {
       />
       <DetailBody>
         <Field label={t("Employee")}>
-          <div className="imb-cron-static">
-            <EmployeeAvatar employeeId={selected.employeeId} size={22} />
-            <span>{employeeName(selected.employeeId)}</span>
-            <span className="imb-cron-id">#{selected.employeeId}</span>
-          </div>
+          {selectedEmployee !== null ? (
+            <button
+              type="button"
+              className="imb-cron-employee"
+              title={t("View employee details")}
+              aria-label={`${t("View employee details")}: ${employeeName(selected.employeeId)}`}
+              onClick={() =>
+                void appStore.openEmployeeDetail(selected.employeeId)
+              }
+            >
+              <EmployeeAvatar employeeId={selected.employeeId} size={22} />
+              <span className="imb-cron-employee-name">
+                {employeeName(selected.employeeId)}
+              </span>
+              <span className="imb-cron-id">#{selected.employeeId}</span>
+            </button>
+          ) : (
+            <div className="imb-cron-static">
+              <EmployeeAvatar employeeId={selected.employeeId} size={22} />
+              <span>{employeeName(selected.employeeId)}</span>
+              <span className="imb-cron-id">#{selected.employeeId}</span>
+            </div>
+          )}
         </Field>
         <Field label={t("Chat")}>
           <button
