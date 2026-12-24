@@ -15,7 +15,13 @@ import { DetailBody } from "../../../detail-pane/detail-body";
 import { DetailHead } from "../../../detail-pane/detail-head";
 import { EmployeeAvatar } from "../../../employee-avatar";
 import { Tooltip } from "../../../tooltip";
-import { formatCost, formatDayShort, formatTokens } from "../format";
+import {
+  cacheHitRate,
+  formatCost,
+  formatDayShort,
+  formatPercent,
+  formatTokens,
+} from "../format";
 import "./index.css";
 
 export interface SpendDetailProps {
@@ -316,34 +322,39 @@ function jumpToChat(chatId: number): void {
 
 /** Token/cost tiles for one resolved view. */
 function StatsGrid({ view }: { view: SpendView }): React.JSX.Element {
-  const tiles: Array<{
+  const costTile: {
     label: string;
     value: string;
     /** Small line under the value; omitted when there is nothing extra to say. */
     hint?: string;
-  }> = [
-    { label: t("Tokens"), value: formatTokens(view.totals.totalTokens) },
-    { label: t("Cache read"), value: formatTokens(view.totals.cacheRead) },
-    { label: t("Input tokens"), value: formatTokens(view.totals.input) },
-    { label: t("Output tokens"), value: formatTokens(view.totals.output) },
-    { label: t("Cache write"), value: formatTokens(view.totals.cacheWrite) },
-    { label: t("Cost"), value: formatCost(view.totals.cost) },
-    { label: t("Calls"), value: formatTokens(view.totals.calls) },
-  ];
+  } = { label: t("Cost"), value: formatCost(view.totals.cost) };
   // Split the cost tile into reported/estimated only when the provider reported
   // something: an all-estimated bucket (old sessions, every non-OpenRouter
   // provider) then renders exactly as it did before this existed. `?? 0` keeps a
   // report from an older backend (which has no such field) rendering as before.
   const reported = view.totals.costFromProvider ?? 0;
   if (reported > 0) {
-    tiles[tiles.length - 2].hint = t(
-      "${reported} reported · ${estimated} estimated",
-      {
-        reported: formatCost(reported),
-        estimated: formatCost(Math.max(0, view.totals.cost - reported)),
-      },
-    );
+    costTile.hint = t("${reported} reported · ${estimated} estimated", {
+      reported: formatCost(reported),
+      estimated: formatCost(Math.max(0, view.totals.cost - reported)),
+    });
   }
+  const tiles: Array<{
+    label: string;
+    value: string;
+    hint?: string;
+  }> = [
+    { label: t("Tokens"), value: formatTokens(view.totals.totalTokens) },
+    { label: t("Cache read"), value: formatTokens(view.totals.cacheRead) },
+    {
+      label: t("Cache hit rate"),
+      value: formatPercent(cacheHitRate(view.totals)),
+    },
+    { label: t("Input tokens"), value: formatTokens(view.totals.input) },
+    { label: t("Output tokens"), value: formatTokens(view.totals.output) },
+    costTile,
+    { label: t("Calls"), value: formatTokens(view.totals.calls) },
+  ];
   if (view.chats !== null) {
     tiles.push({ label: t("Chats"), value: formatTokens(view.chats) });
   }
