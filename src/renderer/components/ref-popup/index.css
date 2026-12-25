@@ -1,12 +1,10 @@
 /*
  * Composer reference popup (`@` employees / `#` task groups / `/` prompts): a
- * floating candidate list above the textarea, anchored to the composer's
- * top-left.
+ * floating candidate list fixed-positioned at the offsets its caller measured
+ * from the text field's caret.
  */
 .imb-ref-popup {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 12px;
+  position: fixed;
   width: 280px;
   max-height: 250px;
   background: var(--imb-surface);
@@ -17,14 +15,6 @@
   z-index: 50;
   padding: var(--imb-space-1) 0;
   animation: imb-fade-in var(--imb-motion-fast) var(--imb-ease-standard);
-}
-
-/* A popup a caller positions itself (a field inside a scrolling thread): the
-   offsets arrive inline, so only the fixed positioning belongs here. */
-.imb-ref-popup.imb-ref-popup-anchored {
-  position: fixed;
-  bottom: auto;
-  left: auto;
 }
 
 .imb-ref-item {

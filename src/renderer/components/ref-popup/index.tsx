@@ -61,12 +61,8 @@ export interface RefPopupProps {
    * an empty result before it has one.
    */
   loading?: boolean;
-  /**
-   * Fixed offsets for a popup a caller positions itself (a field inside a
-   * scrolling thread). When given, the popup is drawn `position: fixed` at these
-   * offsets instead of the default placement above the composer card.
-   */
-  style?: React.CSSProperties;
+  /** Fixed viewport offsets computed from the field's caret. */
+  style: React.CSSProperties;
 }
 
 /** The label a candidate is drawn with (employees may have no name). */
@@ -84,10 +80,11 @@ function candidateKey(candidate: RefCandidate): string {
 }
 
 /**
- * The composer's reference popup: the `@`-mention list and the `#` task-group
- * list, rendered by one component so the two triggers keep exactly the same
- * interaction (arrow navigation with a highlighted row, hover highlighting, an
- * empty state, auto-scroll of the selected row).
+ * The composer's reference popup: the `@`-mention list, the `#` task-group list
+ * and the `/` prompt list, rendered by one component so the triggers keep
+ * exactly the same interaction (arrow navigation with a highlighted row, hover
+ * highlighting, an empty state, auto-scroll of the selected row). It is drawn
+ * `position: fixed` at the offsets its caller measured from the caret.
  */
 export function RefPopup({
   trigger,
@@ -99,10 +96,7 @@ export function RefPopup({
   style,
 }: RefPopupProps): React.JSX.Element | null {
   const listRef = useRef<HTMLDivElement>(null);
-  const popupClass = cls(
-    "imb-ref-popup",
-    style !== undefined && "imb-ref-popup-anchored",
-  );
+  const popupClass = "imb-ref-popup";
 
   // Auto-scroll the selected option into view during keyboard navigation.
   useEffect(() => {

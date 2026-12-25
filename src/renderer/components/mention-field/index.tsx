@@ -1,19 +1,9 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useCaretPopupPosition } from "../../hooks/use-caret-popup-position";
 import { useComposition } from "../../hooks/use-composition";
-import { useDropdownPosition } from "../../hooks/use-dropdown-position";
 import { useEmployeeMention } from "../../hooks/use-employee-mention";
 import { RefPopup } from "../ref-popup";
-
-/** Popup geometry of the mention list anchored to a form field. */
-const POPUP_MIN_WIDTH = 280;
-const POPUP_MAX_HEIGHT = 250;
 
 export interface MentionFieldProps {
   value: string;
@@ -29,7 +19,7 @@ export interface MentionFieldProps {
 /**
  * A controlled text field that offers the `@` employee picker.
  *
- * The popup is portaled and fixed-positioned against the field: the ask card
+ * The popup is portaled and fixed-positioned against the caret: the ask card
  * lives inside the scrolling thread, where an absolutely positioned panel would
  * be clipped (and its offsets invalid after a scroll). Text inserted is the
  * employee's plain name — the answer card echoes it back verbatim in a disabled
@@ -77,29 +67,11 @@ export function MentionField({
     setPendingCaret(null);
   }, [pendingCaret]);
 
-  const { panelStyle, positionPanel } = useDropdownPosition(
-    fieldRef,
-    POPUP_MIN_WIDTH,
-    POPUP_MAX_HEIGHT,
-  );
   const trigger = mention.trigger;
-
-  // Place the panel before paint: `panelStyle` may still hold the previous
-  // open's offsets for one render.
-  useLayoutEffect(() => {
-    if (trigger !== null) positionPanel();
-  }, [trigger, positionPanel]);
-
-  useEffect(() => {
-    if (trigger === null) return;
-    const reposition = (): void => positionPanel();
-    window.addEventListener("resize", reposition);
-    document.addEventListener("scroll", reposition, true);
-    return () => {
-      window.removeEventListener("resize", reposition);
-      document.removeEventListener("scroll", reposition, true);
-    };
-  }, [trigger, positionPanel]);
+  const { panelStyle } = useCaretPopupPosition(
+    () => fieldRef.current,
+    trigger !== null,
+  );
 
   const handleChange = (
     event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
@@ -161,14 +133,7 @@ export function MentionField({
             selectedIndex={mention.index}
             onSelect={mention.insert}
             onHoverIndex={mention.setIndex}
-            style={{
-              top: panelStyle.top,
-              bottom: panelStyle.bottom,
-              left: panelStyle.left,
-              width: panelStyle.width,
-              maxHeight: panelStyle.maxHeight,
-              right: "auto",
-            }}
+            style={panelStyle}
           />,
           document.body,
         )

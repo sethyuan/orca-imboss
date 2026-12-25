@@ -11,9 +11,67 @@ export interface DropdownPanelStyle {
   openUp: boolean;
 }
 
+export interface DropdownAnchor {
+  top: number;
+  bottom: number;
+  left: number;
+  width: number;
+}
+
 const PANEL_GAP = 6;
 const PANEL_MAX_HEIGHT = 210;
 const VIEWPORT_MARGIN = 8;
+
+/**
+ * Place a dropdown panel against an anchor box: above it when the space below
+ * is tight and above is roomier, and clamped to both viewport axes so the panel
+ * can never be clipped by the window edge. `minWidth` keeps the panel readable
+ * when the anchor is narrower (or, for a caret, zero-width).
+ */
+export function computeDropdownPanelStyle(
+  anchor: DropdownAnchor,
+  viewportW: number,
+  viewportH: number,
+  minWidth: number,
+  panelMaxHeight: number,
+): DropdownPanelStyle {
+  const below = viewportH - anchor.bottom - PANEL_GAP - VIEWPORT_MARGIN;
+  const above = anchor.top - PANEL_GAP - VIEWPORT_MARGIN;
+  // Flip upward when the space below is tight and above is roomier.
+  const openUp = below < panelMaxHeight && above > below;
+  const maxHeight = Math.max(
+    0,
+    Math.min(panelMaxHeight, openUp ? above : below),
+  );
+
+  const width = Math.max(
+    0,
+    Math.min(Math.max(anchor.width, minWidth), viewportW - 2 * VIEWPORT_MARGIN),
+  );
+  let left = anchor.left;
+  if (left + width > viewportW - VIEWPORT_MARGIN) {
+    left = viewportW - VIEWPORT_MARGIN - width;
+  }
+  if (left < VIEWPORT_MARGIN) left = VIEWPORT_MARGIN;
+
+  return openUp
+    ? {
+        top: "auto",
+        bottom: viewportH - anchor.top + PANEL_GAP,
+        left,
+        width,
+        maxHeight,
+        openUp,
+      }
+    : {
+        top: anchor.bottom + PANEL_GAP,
+        bottom: "auto",
+        left,
+        width,
+        maxHeight,
+        openUp,
+      };
+}
 
 /**
  * Fixed-position a dropdown panel against its trigger, flipping above the
@@ -41,47 +99,14 @@ export function useDropdownPosition(
   const positionPanel = useCallback((): void => {
     const el = rootRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const viewportW = window.innerWidth;
-    const viewportH = window.innerHeight;
-
-    const below = viewportH - rect.bottom - PANEL_GAP - VIEWPORT_MARGIN;
-    const above = rect.top - PANEL_GAP - VIEWPORT_MARGIN;
-    // Flip upward when the space below is tight and above is roomier.
-    const openUp = below < panelMaxHeight && above > below;
-    const maxHeight = Math.max(
-      0,
-      Math.min(panelMaxHeight, openUp ? above : below),
-    );
-
-    const width = Math.min(
-      Math.max(rect.width, minWidth),
-      viewportW - 2 * VIEWPORT_MARGIN,
-    );
-    let left = rect.left;
-    if (left + width > viewportW - VIEWPORT_MARGIN) {
-      left = viewportW - VIEWPORT_MARGIN - width;
-    }
-    if (left < VIEWPORT_MARGIN) left = VIEWPORT_MARGIN;
-
     setPanelStyle(
-      openUp
-        ? {
-            top: "auto",
-            bottom: viewportH - rect.top + PANEL_GAP,
-            left,
-            width,
-            maxHeight,
-            openUp,
-          }
-        : {
-            top: rect.bottom + PANEL_GAP,
-            bottom: "auto",
-            left,
-            width,
-            maxHeight,
-            openUp,
-          },
+      computeDropdownPanelStyle(
+        el.getBoundingClientRect(),
+        window.innerWidth,
+        window.innerHeight,
+        minWidth,
+        panelMaxHeight,
+      ),
     );
   }, [rootRef, minWidth, panelMaxHeight]);
 

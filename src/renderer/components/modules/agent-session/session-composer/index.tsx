@@ -6,6 +6,7 @@ import type {
 } from "@shared/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appStore, sessionKey, useAppSync } from "../../../../app-store";
+import { useCaretPopupPosition } from "../../../../hooks/use-caret-popup-position";
 import { usePromptPicker } from "../../../../hooks/use-prompt-picker";
 import { RefPopup } from "../../../ref-popup";
 import { EMPTY_DRAFT, toPlainAttachment } from "../../../../chat-draft";
@@ -120,6 +121,10 @@ export function SessionComposer({
   // pastes its body here too (and never leaves a `/name` for the agent runtime
   // to expand).
   const promptPicker = usePromptPicker(cardRef);
+  const { panelStyle } = useCaretPopupPosition(
+    () => cardRef.current?.textarea() ?? null,
+    promptPicker.trigger !== null,
+  );
   /** Guards a double submit before the first render lands (`sending` is async). */
   const sendingRef = useRef(false);
   const [sending, setSending] = useState(false);
@@ -249,14 +254,17 @@ export function SessionComposer({
       resetKey={draftKey}
       onSend={(live) => void send(live)}
       overlay={
-        <RefPopup
-          trigger={promptPicker.trigger}
-          candidates={promptPicker.candidates}
-          selectedIndex={promptPicker.index}
-          onSelect={promptPicker.insert}
-          onHoverIndex={promptPicker.setIndex}
-          loading={promptPicker.loading}
-        />
+        promptPicker.trigger !== null && panelStyle !== null ? (
+          <RefPopup
+            trigger={promptPicker.trigger}
+            style={panelStyle}
+            candidates={promptPicker.candidates}
+            selectedIndex={promptPicker.index}
+            onSelect={promptPicker.insert}
+            onHoverIndex={promptPicker.setIndex}
+            loading={promptPicker.loading}
+          />
+        ) : null
       }
       // The picker's keys come first: a navigation key must win over "Enter
       // sends" (the card calls this before its own handling).

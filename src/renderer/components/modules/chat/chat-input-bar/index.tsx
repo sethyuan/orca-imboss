@@ -28,6 +28,7 @@ import {
 import { PendingComments } from "../pending-comments";
 import { displayTitle } from "../relative-time";
 import { RefPopup, type RefCandidate } from "../../../ref-popup";
+import { useCaretPopupPosition } from "../../../../hooks/use-caret-popup-position";
 import { usePromptPicker } from "../../../../hooks/use-prompt-picker";
 import { useEmployeeMention } from "../../../../hooks/use-employee-mention";
 
@@ -237,6 +238,15 @@ export function ChatInputBar({
   // composers cannot drift (see `usePromptPicker`). Only one popup can be open
   // — a `@` / `#` token and a leading `/` cannot match the same caret.
   const promptPicker = usePromptPicker(cardRef);
+  // One overlay slot for all three triggers. `@` / `#` (reference popups) win
+  // when open; otherwise the `/` prompt list may be showing — including in a
+  // direct chat, where `mentions` is off.
+  const overlayTrigger =
+    mention.trigger ?? (hashOpen ? "#" : null) ?? promptPicker.trigger;
+  const { panelStyle } = useCaretPopupPosition(
+    () => cardRef.current?.textarea() ?? null,
+    overlayTrigger !== null,
+  );
 
   // Task groups of this conversation: loaded when the `#` popup opens (so a
   // group created since the last look is pickable without remounting the
@@ -615,40 +625,38 @@ export function ChatInputBar({
           />
         ),
       }}
-      // One overlay slot for all three triggers. `@` / `#` (reference popups)
-      // win when open; otherwise the `/` prompt list may be showing — including
-      // in a direct chat, where `mentions` is off.
       overlay={
-        <RefPopup
-          trigger={
-            mention.trigger ?? (hashOpen ? "#" : null) ?? promptPicker.trigger
-          }
-          candidates={
-            mention.trigger !== null
-              ? mention.candidates
-              : hashOpen
-                ? hashCandidates
-                : promptPicker.candidates
-          }
-          selectedIndex={
-            mention.trigger !== null
-              ? mention.index
-              : hashOpen
-                ? hashIndex
-                : promptPicker.index
-          }
-          onSelect={(candidate) => {
-            if (mention.trigger !== null) mention.insert(candidate);
-            else if (hashOpen) insertHash(candidate);
-            else promptPicker.insert(candidate);
-          }}
-          onHoverIndex={(index) => {
-            if (mention.trigger !== null) mention.setIndex(index);
-            else if (hashOpen) setHashIndex(index);
-            else promptPicker.setIndex(index);
-          }}
-          loading={(hashOpen && taskChatsLoading) || promptPicker.loading}
-        />
+        overlayTrigger !== null && panelStyle !== null ? (
+          <RefPopup
+            trigger={overlayTrigger}
+            style={panelStyle}
+            candidates={
+              mention.trigger !== null
+                ? mention.candidates
+                : hashOpen
+                  ? hashCandidates
+                  : promptPicker.candidates
+            }
+            selectedIndex={
+              mention.trigger !== null
+                ? mention.index
+                : hashOpen
+                  ? hashIndex
+                  : promptPicker.index
+            }
+            onSelect={(candidate) => {
+              if (mention.trigger !== null) mention.insert(candidate);
+              else if (hashOpen) insertHash(candidate);
+              else promptPicker.insert(candidate);
+            }}
+            onHoverIndex={(index) => {
+              if (mention.trigger !== null) mention.setIndex(index);
+              else if (hashOpen) setHashIndex(index);
+              else promptPicker.setIndex(index);
+            }}
+            loading={(hashOpen && taskChatsLoading) || promptPicker.loading}
+          />
+        ) : null
       }
       onKeyDown={onKeyDown}
       onTextChanged={(value, caret) => {
