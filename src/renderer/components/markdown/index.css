@@ -27,11 +27,11 @@
   display: inline;
 }
 
-.imb-markdown> :first-child {
+.imb-markdown > :first-child {
   margin-top: 0;
 }
 
-.imb-markdown> :last-child {
+.imb-markdown > :last-child {
   margin-bottom: 0;
 }
 
@@ -78,7 +78,7 @@
   margin: var(--imb-space-1) 0;
 }
 
-.imb-markdown li>p {
+.imb-markdown li > p {
   margin: 0;
 }
 
@@ -116,8 +116,9 @@
 
 /* The self bubble is green in both themes, so an accent-derived link would be
    green-on-green. Match the bubble text and let the underline carry the link
-   affordance. */
-.imb-self .imb-markdown a {
+   affordance. The agent-session user prompt is the same green bubble. */
+.imb-self .imb-markdown a,
+.imb-session-user-text .imb-markdown a {
   color: inherit;
 }
 
@@ -153,7 +154,8 @@ button.imb-mention:focus-visible {
 
 /* The self bubble is green in both themes; an accent-derived mention would be
    green-on-green. Match the bubble text (mirrors the link rule above). */
-.imb-self .imb-mention {
+.imb-self .imb-mention,
+.imb-session-user-text .imb-mention {
   color: inherit;
 }
 
@@ -353,7 +355,8 @@ button.imb-mention:focus-visible {
     --md-hl-meta: #8b949e;
   }
 
-  .imb-self .imb-markdown li::marker {
+  .imb-self .imb-markdown li::marker,
+  .imb-session-user-text .imb-markdown li::marker {
     color: #b6b6b6;
   }
 }

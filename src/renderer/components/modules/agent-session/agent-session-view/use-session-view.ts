@@ -45,15 +45,14 @@ import {
 
 /**
  * Content containers the find engine searches, on top of the shared chat list
- * (`SEARCHABLE_SELECTOR`): what the boss typed into the composer and the
- * reasoning text of a thinking block are plain text, not Markdown. Assistant
- * text and a compaction summary already render as `.imb-markdown`, so they are
- * covered by the shared list. Tool names / arguments / details stay out on
- * purpose: they are call chrome, not conversation.
+ * (`SEARCHABLE_SELECTOR`): the reasoning text of a thinking block is plain
+ * text, not Markdown. User prompts, assistant text and a compaction summary
+ * all render as `.imb-markdown`, so they are covered by the shared list. Tool
+ * names / arguments / details stay out on purpose: they are call chrome, not
+ * conversation.
  */
 const SESSION_SEARCHABLE_SELECTOR = [
   SEARCHABLE_SELECTOR,
-  ".imb-session-user-text",
   ".imb-session-thinking-body",
 ].join(", ");
 

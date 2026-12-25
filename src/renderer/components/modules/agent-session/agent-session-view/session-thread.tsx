@@ -207,6 +207,7 @@ export function SessionThread({
               <PendingSendRow
                 key={item.id}
                 item={item}
+                resolveMention={resolveMention}
                 onDismiss={dismissPending}
                 onWithdraw={withdrawPending}
                 onOpenConversation={openConversationById}
@@ -321,6 +322,7 @@ function SessionEntry({
       return (
         <SessionUserRow
           entry={entry}
+          resolveMention={resolveMention}
           employeeId={employeeId}
           chatId={chatId}
           cronJobId={cronJobId}
@@ -392,12 +394,14 @@ function SessionEntry({
  */
 function SessionUserRow({
   entry,
+  resolveMention,
   employeeId,
   chatId,
   cronJobId,
   locale,
 }: {
   entry: Extract<AgentSessionViewEntry, { kind: "user" }>;
+  resolveMention: (id: number) => string | null;
   employeeId: number;
   chatId: number;
   cronJobId?: string;
@@ -475,7 +479,11 @@ function SessionUserRow({
             : null
         }
       />
-      {body.length > 0 && <div className="imb-session-user-text">{body}</div>}
+      {body.length > 0 && (
+        <div className="imb-session-user-text">
+          <Markdown content={body} resolveMention={resolveMention} />
+        </div>
+      )}
       {revealError !== null && (
         <div className="imb-session-attachment-error" role="alert">
           {revealError}
@@ -509,11 +517,13 @@ function SessionUserRow({
  */
 function PendingSendRow({
   item,
+  resolveMention,
   onDismiss,
   onWithdraw,
   onOpenConversation,
 }: {
   item: PendingSend;
+  resolveMention: (id: number) => string | null;
   onDismiss: (id: number) => void;
   onWithdraw: (item: PendingSend) => void;
   /** A `kind: "chat"` chip opens its conversation (no reveal: the row has no
@@ -565,7 +575,9 @@ function PendingSendRow({
           />
         )}
         {item.text.length > 0 && (
-          <div className="imb-session-user-text">{item.text}</div>
+          <div className="imb-session-user-text">
+            <Markdown content={item.text} resolveMention={resolveMention} />
+          </div>
         )}
       </div>
       {withdrawable ? (

@@ -244,7 +244,9 @@
   opacity: 0.45;
 }
 
-/* User prompt delivered to the session (task text / wake prompt). */
+/* User prompt delivered to the session (task text / wake prompt). The body is
+   Markdown (`.imb-session-user-text > .imb-markdown`), so line breaks and
+   paragraphs come from the renderer, not `white-space: pre-wrap`. */
 .imb-session-user {
   /* Anchors the hover meta row (`MessageTime`) at the bubble's bottom-right. */
   position: relative;
@@ -258,14 +260,14 @@
   color: var(--imb-bubble-text);
   font-size: var(--imb-text-base);
   line-height: var(--imb-leading-body);
-  white-space: pre-wrap;
   word-break: break-word;
 }
 
 /* The prompt text, when the row also carries attachment chips above it (a
-   file-only send has no text at all, so the chips are the whole bubble). */
+   file-only send has no text at all, so the chips are the whole bubble). It is
+   also the comment/find content root, so the class stays on the wrapper. */
 .imb-session-user-text {
-  white-space: pre-wrap;
+  min-width: 0;
   word-break: break-word;
 }
 
