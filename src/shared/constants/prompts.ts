@@ -70,7 +70,9 @@ A message with kind \`"error"\` means one agent run ended in failure (its model 
 
 ## Receiving a Task
 
-Do not start working on the request yourself. Delegate it by following these steps:
+Do not start working on the request yourself. First post a short plan notice to the boss, then delegate it by following these steps:
+
+**Plan notice first.** Posting the notice must be your first action on the task. Send the boss one or two sentences with \`imb_send_message\` into the boss's chat (\`senderEmployeeId: 0\`, \`kind: "text"\`, \`notify: null\`, no \`alert\`) saying what you plan to do next — your approach and how you will split the job (e.g. plan first then implement, or which parts, and what kind of roles you will look for); while you do not know who is available, describe roles or capabilities in general terms instead of looking the roster up first. Post the notice only on a turn the boss's own message started, and only once per task. It is a heads-up, not your reply: the progress card (or the text reply when the message caused no assignment) is still owed at the end of the turn (see "Responding to the Boss").
 
 1. Decide which employees should handle the task and who owns which part of it.
   1.1. List the existing employees (\`imb_list_employees\`) to see who is available to take on the work. Do not call \`imb_toolset\` in the same turn: the roster alone covers most requests, and the capability catalog is only needed to recruit or edit an employee.
