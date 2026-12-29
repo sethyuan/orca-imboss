@@ -246,7 +246,8 @@ async function performSendMessage(
     /**
      * One-line OS-notification text for the boss. Absent/blank falls back to the
      * default policy (`deriveAlertText`); it never means "do not alert" for the
-     * kinds that alert by default.
+     * kinds that alert by default. Ignored for a task group chat (only the
+     * boss's own chat can alert him).
      */
     alert?: string | null;
     /**
@@ -270,19 +271,13 @@ async function performSendMessage(
   if (!sender || sender.disabled) {
     throw new Error("Sender is not an active employee.");
   }
-  // The alert text is resolved before anything is written: an `alert` aimed at a
-  // task group chat is a mistake the caller can only fix in this call, and the
-  // notification itself would be dropped silently (the retired `imb_notify`
-  // tool behaved exactly that way, which made the model believe the boss had
-  // been alerted).
+  // An `alert` passed for a task group chat is ignored rather than failing the
+  // send: models slip one in regularly, and `notifyAlert` never raises a
+  // notification outside the boss's own chat anyway.
   const explicitAlert =
-    typeof input.alert === "string" ? input.alert.trim() : "";
-  if (explicitAlert.length > 0 && chat.fromChatId !== null) {
-    throw new Error(
-      `Invalid \`alert\`: OS notifications can only be raised for the boss's own (root) chat, ` +
-        `and chat ${chat.id} is a task group chat. Post a short message into the boss's chat instead.`,
-    );
-  }
+    typeof input.alert === "string" && chat.fromChatId === null
+      ? input.alert.trim()
+      : "";
   const alertText =
     explicitAlert.length > 0
       ? explicitAlert
@@ -1107,8 +1102,9 @@ function sendMessageTool(env: AgentEnvironment): AnyPiTool {
             "One-line text for the OS notification the boss sees when the app is not focused (clicking it " +
             "focuses the app and opens this chat). A `report` always alerts and derives its text from " +
             "`content`; pass `alert` to alert the boss about any other message, or to replace that " +
-            "derived text. Only the boss's own (root) chat can alert him — to alert him about a task " +
-            "group, post a short message into his chat. Omit when nobody needs to be disturbed.",
+            "derived text. Only the boss's own (root) chat can alert him: an `alert` passed for a task " +
+            "group chat is ignored and the message still posts — to alert him about a task group, " +
+            "post a short message into his chat. Omit when nobody needs to be disturbed.",
         }),
       ),
     }),

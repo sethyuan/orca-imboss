@@ -181,6 +181,7 @@ import {
   type TaskProgressReminderDeps,
 } from "../../src/main/task-progress-reminder";
 import { getDbPath } from "../../src/main/data-dir";
+import { getOsNotifier, setPlatform } from "../../src/main/platform";
 import {
   databaseMaintenanceDeps,
   forgetDatabaseMaintenanceState,
@@ -1395,6 +1396,9 @@ async function main(): Promise<void> {
     // `imb_send_message.notify`: quoted ids from weaker models normalize to
     // integers while the lossy coercions stay rejected.
     runNotifyNormalizationChecks();
+    // `imb_send_message.alert` in a task group chat is ignored instead of
+    // failing the send; the message still posts and no notification fires.
+    await runAlertIgnoreChecks();
 
     // Automatic Pi codemode decision for MCP servers: stats cache, exposure
     // threshold, observer extension (stats, cleanup, activation, imb_* guard),
@@ -3477,6 +3481,119 @@ function runNotifyNormalizationChecks(): void {
     );
   } finally {
     console.warn = originalWarn;
+  }
+}
+
+/**
+ * `imb_send_message`'s `alert` in a task group chat is ignored, not an error.
+ *
+ * Models routinely pass an `alert` when posting into a task group. The send
+ * must still store the message, must not raise an OS notification (root chats
+ * only) and must keep the response payload `{ id }` — no extra field reports
+ * the ignored `alert`.
+ */
+async function runAlertIgnoreChecks(): Promise<void> {
+  const notifications: Array<{
+    chatId: number;
+    title: string;
+    body: string;
+  }> = [];
+  const previousNotifier = getOsNotifier();
+  setPlatform({
+    osNotifier: {
+      notify: (notification) => {
+        notifications.push(notification);
+      },
+    },
+  });
+  const createdChats: number[] = [];
+  try {
+    const root = createChat("Harness alert root", [0]);
+    const peer = createEmployee({ name: "Alert Peer", role: "Reviewer" }).id;
+    const group = createChat("Harness alert group", [0, peer], {
+      fromChatId: root.id,
+    });
+    createdChats.push(root.id, group.id);
+    const tools = createTeamToolDefinitions({
+      env: { rootDir: tmpdir() },
+      employeeId: 0,
+      chatId: root.id,
+    });
+    const send = tools.find((tool) => tool.name === "imb_send_message");
+    if (!send)
+      throw new Error("the assistant tool set is missing imb_send_message");
+
+    const groupResult = await callTeamTool(send, "harness-alert-group", {
+      senderEmployeeId: 0,
+      chatId: group.id,
+      kind: "text",
+      content: "group update with an alert",
+      notify: null,
+      alert: "should be ignored in a task group",
+    });
+    const groupPayload = toolResultJson(groupResult) as Record<string, unknown>;
+    const groupStored = listMessages(group.id).at(-1);
+    check(
+      "an `alert` in a task group chat does not fail the send",
+      typeof groupPayload.id === "number" &&
+        groupStored?.id === groupPayload.id &&
+        groupStored?.content === "group update with an alert",
+      JSON.stringify(groupPayload),
+    );
+    check(
+      "the ignored `alert` raises no OS notification",
+      notifications.length === 0,
+      JSON.stringify(notifications),
+    );
+    check(
+      "the response stays exactly `{ id }` (no alert-ignored field)",
+      JSON.stringify(Object.keys(groupPayload)) === JSON.stringify(["id"]),
+      JSON.stringify(groupPayload),
+    );
+
+    const reportResult = await callTeamTool(
+      send,
+      "harness-alert-group-report",
+      {
+        senderEmployeeId: 0,
+        chatId: group.id,
+        kind: "report",
+        content: "group report with an alert",
+        notify: null,
+        alert: "also ignored",
+      },
+    );
+    const reportPayload = toolResultJson(reportResult) as Record<
+      string,
+      unknown
+    >;
+    check(
+      "a `report` with an `alert` in a task group chat is stored and stays silent",
+      typeof reportPayload.id === "number" &&
+        listMessages(group.id).at(-1)?.content ===
+          "group report with an alert" &&
+        notifications.length === 0,
+      `${JSON.stringify(reportPayload)} notifications=${notifications.length}`,
+    );
+
+    await callTeamTool(send, "harness-alert-root", {
+      senderEmployeeId: 0,
+      chatId: root.id,
+      kind: "text",
+      content: "root update",
+      notify: null,
+      alert: "root alert line",
+    });
+    check(
+      "a root chat still raises the OS notification with the given alert",
+      notifications.length === 1 &&
+        notifications[0]?.chatId === root.id &&
+        notifications[0]?.body === "root alert line",
+      JSON.stringify(notifications),
+    );
+  } finally {
+    setPlatform({ osNotifier: previousNotifier });
+    deleteChats(createdChats);
   }
 }
 
