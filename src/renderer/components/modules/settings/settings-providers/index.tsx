@@ -12,6 +12,7 @@ import { ItemList } from "../../../item-list";
 import { ListPane } from "../../../list-pane";
 import { ListRow } from "../../../list-row";
 import { Modal } from "../../../modal";
+import { ModuleNotice } from "../../../module-notice";
 import "../../module-common.css";
 import { ProviderAddModal } from "../../providers/provider-add-modal";
 import { ProviderDetail } from "../../providers/provider-detail";
@@ -229,7 +230,11 @@ export function SettingsProviders(): React.JSX.Element {
         }}
       />
       {error !== null && (
-        <p className="imb-error-text imb-module-error">{error}</p>
+        <ModuleNotice
+          tone="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       )}
     </div>
   );

@@ -670,8 +670,7 @@ export function useSessionView(
           ...(result.steerId !== undefined ? { steerId: result.steerId } : {}),
         }),
       );
-      // A new send supersedes the previous run failure (there is exactly one
-      // banner and no dismiss affordance, matching the chat module's error).
+      // A new send supersedes the previous run failure.
       setRunError(null);
       pinnedRef.current = true;
     },
@@ -719,6 +718,12 @@ export function useSessionView(
     },
     [],
   );
+
+  /** Hide the error bar (the read failure and/or the run failure). */
+  const dismissError = useCallback((): void => {
+    setError(null);
+    setRunError(null);
+  }, []);
 
   /** Drop one placeholder (the boss decided it is not coming back). */
   const dismissPending = useCallback((id: number): void => {
@@ -1245,6 +1250,7 @@ export function useSessionView(
     dividerCount,
     isThinkingOpen,
     onToggleThinking: toggleThinking,
+    dismissError,
     dismissPending,
     withdrawPending,
     handleSent,

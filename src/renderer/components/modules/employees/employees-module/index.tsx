@@ -33,6 +33,7 @@ import { ItemList } from "../../../item-list";
 import { ListPane } from "../../../list-pane";
 import { ListRow } from "../../../list-row";
 import { Modal } from "../../../modal";
+import { ModuleNotice } from "../../../module-notice";
 import "../../../modules/module-common.css";
 import type { MultiSelectOption } from "../../../multi-select";
 import { SearchInput } from "../../../search-input";
@@ -615,7 +616,11 @@ export function EmployeesModule(): React.JSX.Element {
         </div>
       )}
       {error !== null && (
-        <p className="imb-error-text imb-module-error">{error}</p>
+        <ModuleNotice
+          tone="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       )}
     </>
   );

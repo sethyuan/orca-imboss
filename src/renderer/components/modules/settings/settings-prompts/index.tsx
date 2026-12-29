@@ -17,6 +17,7 @@ import { ItemList } from "../../../item-list";
 import { ListPane } from "../../../list-pane";
 import { ListRow } from "../../../list-row";
 import { Modal } from "../../../modal";
+import { ModuleNotice } from "../../../module-notice";
 import { SearchInput } from "../../../search-input";
 import { PromptAddModal } from "../../prompts/prompt-add-modal";
 import { PromptDetail } from "../../prompts/prompt-detail";
@@ -282,7 +283,11 @@ export function SettingsPrompts(): React.JSX.Element {
         onCreate={create}
       />
       {error !== null && (
-        <p className="imb-error-text imb-module-error">{error}</p>
+        <ModuleNotice
+          tone="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       )}
     </div>
   );

@@ -48,6 +48,7 @@ import { ListPane } from "../../../list-pane";
 import { ListRow } from "../../../list-row";
 import { useMentionResolver } from "../../../markdown/use-mention";
 import { Modal } from "../../../modal";
+import { ModuleNotice } from "../../../module-notice";
 import {
   applyNoTagExclusion,
   buildTagFilterOptions,
@@ -731,6 +732,12 @@ export function ChatModule(): React.JSX.Element {
     // `resyncEpoch` changes when the remote event stream could not be resumed:
     // the thread must be re-read from the backend rather than left stale.
   }, [selectedId, loadMessages, clearSelectedUnread, resyncEpoch]);
+
+  // A new selection starts clean: an error from the previous chat's action is
+  // no longer relevant here.
+  useEffect(() => {
+    setError(null);
+  }, [selectedId]);
 
   // Switching chats abandons any in-progress rename and drops the optimistic
   // title (the new chat's title comes from its own summary).
@@ -1540,6 +1547,7 @@ export function ChatModule(): React.JSX.Element {
     ): Promise<void> => {
       if (selectedId === null) return;
       const chatId = selectedId;
+      setError(null);
       // Sending always jumps to the bottom, even if the user had scrolled up.
       pinnedRef.current = true;
       restoreScrollRef.current = null;
@@ -1563,6 +1571,7 @@ export function ChatModule(): React.JSX.Element {
   );
 
   const newChat = useCallback(async (): Promise<void> => {
+    setError(null);
     try {
       // No title at creation: the first user message generates one (main-side
       // `maybeGenerateChatTitle`); until then the list/header render the
@@ -1973,6 +1982,8 @@ export function ChatModule(): React.JSX.Element {
         composerReset={composerReset}
         onComposerResetApplied={applyComposerReset}
         onTagsApplied={handleTagsApplied}
+        moduleError={error}
+        onDismissModuleError={() => setError(null)}
         renderHeader={(view, employeeId) =>
           renderHeader(
             selected,
@@ -2107,6 +2118,14 @@ export function ChatModule(): React.JSX.Element {
             )}
           </ImageAnnotationContext.Provider>
         </div>
+        {error !== null ? (
+          <ModuleNotice
+            tone="error"
+            inline
+            message={error}
+            onDismiss={() => setError(null)}
+          />
+        ) : null}
         <ChatInputBar
           chatId={selected.id}
           composerReset={composerReset}
@@ -2143,9 +2162,13 @@ export function ChatModule(): React.JSX.Element {
           )}
         </p>
       </Modal>
-      {error !== null && (
-        <p className="imb-error-text imb-chat-error">{error}</p>
-      )}
+      {selected === null && error !== null ? (
+        <ModuleNotice
+          tone="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
+      ) : null}
     </>
   );
 }
@@ -2170,12 +2193,16 @@ function DirectChatDetail({
   composerReset,
   onComposerResetApplied,
   onTagsApplied,
+  moduleError,
+  onDismissModuleError,
   renderHeader,
 }: {
   chat: ChatSummary;
   composerReset: ComposerResetRequest | null;
   onComposerResetApplied: (seq: number) => void;
   onTagsApplied: (chatId: number) => void;
+  moduleError: string | null;
+  onDismissModuleError: () => void;
   /**
    * Renders the module's detail header. It receives the session view state (the
    * actions need it) and the conversation's employee id (a `number`, so the
@@ -2246,6 +2273,7 @@ function DirectChatDetail({
       comments?: MessageComment[],
     ): Promise<void> => {
       setSendError(null);
+      view.dismissError();
       // Main echoes this id back in the `steer_state` of the interjection this
       // send produces, which is what keeps the row below from becoming a second
       // bubble next to it (see `pending-sends.ts`).
@@ -2269,10 +2297,15 @@ function DirectChatDetail({
         throw err;
       }
     },
-    [chat.id, view.addPendingChatSend],
+    [chat.id, view.addPendingChatSend, view.dismissError],
   );
 
-  const error = view.error ?? view.runError ?? sendError;
+  const error = view.error ?? view.runError ?? sendError ?? moduleError;
+  const dismissError = (): void => {
+    setSendError(null);
+    view.dismissError();
+    onDismissModuleError();
+  };
 
   return (
     <>
@@ -2283,11 +2316,12 @@ function DirectChatDetail({
         annotation={imageAnnotation}
       />
       {error !== null ? (
-        // In flow, above the composer: the shared `.imb-chat-error` is a fixed
-        // toast that would land on top of the composer here.
-        <p className="imb-error-text imb-session-error" role="alert">
-          {error}
-        </p>
+        <ModuleNotice
+          tone="error"
+          inline
+          message={error}
+          onDismiss={dismissError}
+        />
       ) : null}
       <ChatInputBar
         chatId={chat.id}

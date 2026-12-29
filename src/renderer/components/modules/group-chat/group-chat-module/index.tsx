@@ -14,6 +14,7 @@ import { ModuleView } from "../../../app-shell";
 import { ChatAvatar } from "../../../chat-avatar";
 import { IconButton } from "../../../icon-button";
 import { IconChevronDown, IconChevronUp, IconSearch } from "../../../icons";
+import { ModuleNotice } from "../../../module-notice";
 import { Tooltip } from "../../../tooltip";
 import { MessageItem } from "../../chat/message-item";
 import { shouldShowTimeSeparator } from "../../chat/relative-time";
@@ -443,9 +444,14 @@ export function GroupChatModule({
           </div>
         )}
       </div>
-      {error !== null && (
-        <p className="imb-error-text imb-chat-error">{error}</p>
-      )}
+      {error !== null ? (
+        <ModuleNotice
+          tone="error"
+          inline
+          message={error}
+          onDismiss={() => setError(null)}
+        />
+      ) : null}
     </>
   );
 

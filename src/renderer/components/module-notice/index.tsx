@@ -1,33 +1,49 @@
 import { t } from "@shared/l10n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { cls } from "reactutils";
 import { IconX } from "../icons";
 import "./index.css";
 
 /**
- * Transient module-level message (bottom-centre toast) for results that are not
- * errors but worth confirming — e.g. "unlinked from 2 employees" after deleting
- * an MCP server or uninstalling a skill.
+ * Module-level notice: a bottom-centre toast for an informational result, or a
+ * dismissible error banner.
  *
- * It is deliberately not a modal or an inline banner: the result is
- * informational, the list underneath must stay usable, and the message should
- * get out of the way on its own (`role="status"` so screen readers announce it).
+ * The status tone is informational and auto-dismisses via `useModuleNotice`
+ * (`role="status"`). The error tone is an `alert`, is never auto-dismissed, and
+ * carries the same × close button; `inline` renders it in flow (above a composer
+ * or at the end of a view) so it can never cover the controls underneath.
  */
 
 /** How long a notice stays on screen (matches the app's other result flashes). */
 export const MODULE_NOTICE_MS = 5000;
 
+export type NoticeTone = "status" | "error";
+
 export interface ModuleNoticeProps {
   message: string;
   onDismiss: () => void;
+  /** `error` uses the danger recipe and `role="alert"`; default `status`. */
+  tone?: NoticeTone;
+  /** In-flow strip instead of the fixed bottom-centre toast. */
+  inline?: boolean;
 }
 
-/** The toast itself; use `useModuleNotice` for the state + timer. */
+/** The notice itself; use `useModuleNotice` for the info toast's state + timer. */
 export function ModuleNotice({
   message,
   onDismiss,
+  tone = "status",
+  inline = false,
 }: ModuleNoticeProps): React.JSX.Element {
   return (
-    <div className="imb-module-notice" role="status">
+    <div
+      className={cls(
+        "imb-module-notice",
+        tone === "error" && "imb-module-notice--error",
+        inline && "imb-module-notice--inline",
+      )}
+      role={tone === "error" ? "alert" : "status"}
+    >
       <span>{message}</span>
       <button
         type="button"

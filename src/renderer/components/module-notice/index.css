@@ -1,6 +1,8 @@
-/* Transient module notice (bottom-centre toast, above the module content).
-   Same visual language as the employee-import result notice; auto-dismisses
-   after a few seconds and the × dismisses it immediately. */
+/* Module-level notice: an info toast (auto-dismissed by `useModuleNotice`) or a
+   dismissible error banner. The info toast sits above the module content; the
+   error tone keeps the danger recipe, and `--inline` becomes an in-flow strip
+   (above a composer / at the end of a view) so a long error never covers the
+   controls underneath. */
 .imb-module-notice {
   position: fixed;
   left: 50%;
@@ -22,9 +24,38 @@
     var(--imb-ease-standard);
 }
 
+.imb-module-notice--error {
+  bottom: var(--imb-space-3);
+  background: var(--imb-danger-soft);
+  border-color: color-mix(in oklab, var(--imb-danger) 45%, transparent);
+  color: var(--imb-fg);
+}
+
+.imb-module-notice--inline {
+  position: static;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  z-index: auto;
+  flex: none;
+  align-self: stretch;
+  max-width: none;
+  margin: 0;
+  border: none;
+  border-top: 1px solid
+    color-mix(in oklab, var(--imb-danger) 40%, var(--imb-border));
+  border-radius: 0;
+  box-shadow: none;
+  padding: var(--imb-space-2) var(--imb-space-5);
+  font-size: var(--imb-text-sm);
+  line-height: var(--imb-leading-body);
+  animation: none;
+}
+
 .imb-module-notice > span {
   min-width: 0;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .imb-module-notice-close {

@@ -8,26 +8,6 @@
   grid-template-columns: 1fr;
 }
 
-/* Error banner: one recipe shared with the chat module's banner (`.imb-chat-error`).
-   A tinted fill + hairline reads as "something failed" without the shout of a
-   solid red bar. */
-.imb-module-error {
-  position: fixed;
-  left: 50%;
-  bottom: var(--imb-space-3);
-  transform: translateX(-50%);
-  z-index: 60;
-  background: var(--imb-danger-soft);
-  border: 1px solid color-mix(in oklab, var(--imb-danger) 45%, transparent);
-  border-radius: var(--imb-radius-card);
-  padding: var(--imb-space-1) var(--imb-space-3);
-  max-width: 60vw;
-  box-shadow: var(--imb-shadow-1);
-  margin: 0;
-  color: var(--imb-fg);
-  font-size: var(--imb-fs-small);
-}
-
 .imb-module-note {
   color: var(--imb-muted);
   font-size: var(--imb-text-sm);

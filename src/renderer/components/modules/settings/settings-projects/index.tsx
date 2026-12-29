@@ -30,8 +30,8 @@ import { DetailBody } from "../../../detail-pane/detail-body";
 import { DetailHead } from "../../../detail-pane/detail-head";
 import { IconPlus, IconTrash } from "../../../icons";
 import { Input } from "../../../input";
+import { ModuleNotice } from "../../../module-notice";
 import { TagSelect } from "../../../tag-select";
-import "../../module-common.css";
 import "./index.css";
 
 /** Matches the env-vars editor: coalesce rapid edits into one write. */
@@ -277,7 +277,11 @@ export function SettingsProjects(): React.JSX.Element {
         </div>
 
         {error !== null && (
-          <p className="imb-error-text imb-module-error">{error}</p>
+          <ModuleNotice
+            tone="error"
+            message={error}
+            onDismiss={() => setError(null)}
+          />
         )}
       </DetailBody>
     </>

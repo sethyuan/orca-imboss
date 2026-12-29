@@ -8,6 +8,7 @@ import { EmployeeAvatar } from "../../../employee-avatar";
 import { HaltButton } from "../../../halt-button";
 import { IconButton } from "../../../icon-button";
 import { IconHalt, IconSearch } from "../../../icons";
+import { ModuleNotice } from "../../../module-notice";
 import { Tooltip } from "../../../tooltip";
 import { MyMessageJump } from "../../chat/my-message-jump";
 import { SessionComposer } from "../session-composer";
@@ -168,6 +169,8 @@ export function AgentSessionModule({
     }
   }, [chatId]);
 
+  const errorText = view.error ?? view.runError ?? linkError;
+
   const content = (
     <>
       <div className="imb-chat-header">
@@ -280,12 +283,16 @@ export function AgentSessionModule({
         comments={isCron ? undefined : commentSurface}
         annotation={isCron ? null : chatAnnotation}
       />
-      {view.error !== null || view.runError !== null || linkError !== null ? (
-        // In flow, above the composer: the shared `.imb-chat-error` is a fixed
-        // toast that would land on top of the composer here.
-        <p className="imb-error-text imb-session-error" role="alert">
-          {view.error ?? view.runError ?? linkError}
-        </p>
+      {errorText !== null ? (
+        <ModuleNotice
+          tone="error"
+          inline
+          message={errorText}
+          onDismiss={() => {
+            view.dismissError();
+            setLinkError(null);
+          }}
+        />
       ) : null}
       {isCron ? (
         // A cron job's own run session is read-only: the job's output is posted

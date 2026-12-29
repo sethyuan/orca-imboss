@@ -461,7 +461,11 @@ export function SettingsSkills(): React.JSX.Element {
         </p>
       </Modal>
       {error !== null && (
-        <p className="imb-error-text imb-module-error">{error}</p>
+        <ModuleNotice
+          tone="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       )}
       {notice.notice !== null && (
         <ModuleNotice message={notice.notice} onDismiss={notice.dismiss} />
