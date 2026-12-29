@@ -37,7 +37,7 @@ imboss is a desktop app where you chat with an AI **Assistant** who acts as your
 
 ### Attachments
 
-- Attach images, files and folders — pick them, drag them in, or paste them; up to 16 attachments per message, 50 MiB each.
+- Attach images, files and folders — pick them, drag them in, or paste them; up to 16 attachments per message. Files picked or dropped on your own computer are attached in place, whatever their size; pasted copies and files uploaded to a remote backend are limited to 50 MiB each.
 - Attach another conversation to a message as a reference.
 - Preview text, Markdown, HTML and PDF attachments right in the app; images open in a zoomable viewer and a stack you can browse.
 - Annotate an image with points or regions before sending: the marked copy and the annotation list travel with your message.
@@ -182,7 +182,7 @@ imboss is a desktop app where you chat with an AI **Assistant** who acts as your
 - Chats, employees, scheduled tasks, integrations and your data live on the server; the desktop keeps the window, tray, shortcut, notifications and its own updates.
 - Files you attach are uploaded to the server, and images in the history are fetched from it on demand.
 - **Security.** A shared token is the only authentication, and the connection is not encrypted. Do not expose the port to the open internet: put it behind a firewall or a private network such as Tailscale or WireGuard, or reach it through an SSH tunnel.
-- **Known limits.** One client per backend (a second one is refused with a clear message), mini apps are unavailable remotely, the backend does not update itself (replace it and restart), and attachments are capped at 50 MiB (2 GiB for imports such as backups and employee packages).
+- **Known limits.** One client per backend (a second one is refused with a clear message), mini apps are unavailable remotely, the backend does not update itself (replace it and restart), pasted copies and files uploaded to a remote backend are capped at 50 MiB each, and imports such as backups and employee packages are capped at 2 GiB.
 
 ### Automatic updates
 

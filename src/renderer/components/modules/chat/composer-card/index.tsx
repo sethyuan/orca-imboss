@@ -13,6 +13,7 @@ import {
 import { cls } from "reactutils";
 import {
   acceptWithinCap,
+  attachFailureNotice,
   chooseFolderAttachments,
   dropEntries,
   fileAttachment,
@@ -24,6 +25,7 @@ import {
   toPendingAttachment,
   type FileEntry,
 } from "../../../../attachment-pick";
+import { isRemoteMode } from "../../../../remote-files";
 import {
   nextAttachmentId,
   type ComposerDraftView,
@@ -396,20 +398,13 @@ export function ComposerCard({
   const addEntries = async (entries: readonly FileEntry[]): Promise<void> => {
     if (entries.length === 0) return;
     setNotice(null);
-    const { items, failedFolders } = await pendingFromEntries(
+    const { items, ...failures } = await pendingFromEntries(
       entries,
       capCount(entries.length),
       binding.storageChatId,
     );
-    if (failedFolders > 0) {
-      setNotice(
-        failedFolders === 1
-          ? t("Could not attach the folder.")
-          : t("Could not attach ${count} folders.", {
-              count: String(failedFolders),
-            }),
-      );
-    }
+    const notice = attachFailureNotice(failures);
+    if (notice !== null) setNotice(notice);
     commitPending(items);
     setPopupOpen(false);
   };
@@ -443,10 +438,19 @@ export function ComposerCard({
     const selected = Array.from(files);
     const next: PendingAttachment[] = [];
     let failed = 0;
+    let oversized = 0;
     for (const file of selected.slice(0, capCount(selected.length))) {
+      const onDisk = imb.files.getPath(file) !== "";
+      // Only bytes this app copies are size-limited: a remote upload, or a
+      // clipboard-synthesized paste persisted to disk. A local file is attached
+      // by its path, so its size is never read into memory.
+      if (isOversizedFile(file) && (isRemoteMode() || !onDisk)) {
+        oversized += 1;
+        continue;
+      }
       // A file that already lives on disk keeps its own path; a clipboard-only
       // one is persisted first (the shared helper owns that rule).
-      if (imb.files.getPath(file)) {
+      if (onDisk) {
         try {
           next.push(
             toPendingAttachment(
@@ -457,11 +461,6 @@ export function ComposerCard({
         } catch {
           failed += 1;
         }
-        continue;
-      }
-      // Reject oversized payloads before reading their bytes into memory.
-      if (isOversizedFile(file)) {
-        failed += 1;
         continue;
       }
       try {
@@ -475,15 +474,12 @@ export function ComposerCard({
         failed += 1;
       }
     }
-    if (failed > 0) {
-      setNotice(
-        failed === 1
-          ? t("Could not attach the pasted file.")
-          : t("Could not attach ${count} pasted files.", {
-              count: String(failed),
-            }),
-      );
-    }
+    const notice = attachFailureNotice({
+      failedFiles: failed,
+      oversizedFiles: oversized,
+      pasted: true,
+    });
+    if (notice !== null) setNotice(notice);
     commitPending(next);
     setPopupOpen(false);
   };

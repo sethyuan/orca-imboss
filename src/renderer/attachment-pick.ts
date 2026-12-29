@@ -13,6 +13,7 @@
  * (`kind: "chat"`) are NOT modelled: only the composer offers them, and it
  * builds those attachments itself.
  */
+import { formatAttachmentSize } from "@shared/attachment-size";
 import { MAX_ATTACHMENT_BYTES } from "@shared/constants/attachments";
 import { toImbFileUrl } from "@shared/imb-file";
 import { isPreviewableImage } from "@shared/image-attachments";
@@ -97,6 +98,11 @@ export async function fileAttachment(
     if (chatId === undefined) {
       throw new Error(t("Could not attach the file."));
     }
+    // Last line of defence for a caller that skipped the pre-check: a remote
+    // upload copies the bytes through this process, so the bytes cap applies.
+    if (isOversizedFile(file)) {
+      throw new Error(oversizedAttachmentMessage());
+    }
     const bytes = new Uint8Array(await file.arrayBuffer());
     return await imb.files.uploadAttachment(chatId, name, file.type, bytes);
   }
@@ -165,6 +171,72 @@ export function dropEntries(dataTransfer: DataTransfer): FileEntry[] {
   return entries;
 }
 
+/** Which entries one add operation dropped, split by reason. */
+export interface AttachFailureCounts {
+  /** Folders whose path could not be resolved (or dropped in remote mode). */
+  failedFolders: number;
+  /** Files whose attach failed (e.g. a remote upload error). */
+  failedFiles: number;
+  /** Files rejected by the bytes cap before their bytes were read. */
+  oversizedFiles: number;
+}
+
+export interface PendingFromEntriesResult extends AttachFailureCounts {
+  items: PendingAttachment[];
+}
+
+export interface AttachFailureNoticeOptions extends Partial<AttachFailureCounts> {
+  /** Keep the "pasted file" wording of the paste path. */
+  pasted?: boolean;
+}
+
+function oversizedAttachmentMessage(): string {
+  return t("File is too large to attach (max ${size}).", {
+    size: formatAttachmentSize(MAX_ATTACHMENT_BYTES),
+  });
+}
+
+/**
+ * The notice for one add operation, or `null` when nothing was dropped. One
+ * implementation for the chat composer and the ask card so both word failures
+ * the same way: a file is never reported as a folder, and an oversized
+ * bytes-carrying file names the limit.
+ */
+export function attachFailureNotice({
+  failedFolders = 0,
+  failedFiles = 0,
+  oversizedFiles = 0,
+  pasted = false,
+}: AttachFailureNoticeOptions = {}): string | null {
+  const parts: string[] = [];
+  if (oversizedFiles > 0) parts.push(oversizedAttachmentMessage());
+  if (failedFiles > 0) {
+    parts.push(
+      pasted
+        ? failedFiles === 1
+          ? t("Could not attach the pasted file.")
+          : t("Could not attach ${count} pasted files.", {
+              count: String(failedFiles),
+            })
+        : failedFiles === 1
+          ? t("Could not attach the file.")
+          : t("Could not attach ${count} files.", {
+              count: String(failedFiles),
+            }),
+    );
+  }
+  if (failedFolders > 0) {
+    parts.push(
+      failedFolders === 1
+        ? t("Could not attach the folder.")
+        : t("Could not attach ${count} folders.", {
+            count: String(failedFolders),
+          }),
+    );
+  }
+  return parts.length > 0 ? parts.join(" ") : null;
+}
+
 /**
  * Turn file/folder entries into draft chips, keeping the first `limit` only
  * (the caller owns the cap warning and passes the free slots).
@@ -173,14 +245,18 @@ export function dropEntries(dataTransfer: DataTransfer): FileEntry[] {
  * directory in place and the chip has no bytes to preview — so a folder whose
  * path cannot be resolved is counted in `failedFolders` instead of becoming a
  * dead chip. `webUtils.getPathForFile` yields `""` for JS-constructed files.
+ * Dropped files are counted in `failedFiles` / `oversizedFiles` instead of
+ * being silently missing, so the caller can word the failure accurately.
  */
 export async function pendingFromEntries(
   entries: readonly FileEntry[],
   limit: number,
   chatId?: number,
-): Promise<{ items: PendingAttachment[]; failedFolders: number }> {
+): Promise<PendingFromEntriesResult> {
   const items: PendingAttachment[] = [];
   let failedFolders = 0;
+  let failedFiles = 0;
+  let oversizedFiles = 0;
   for (const { file, kind } of entries.slice(0, Math.max(limit, 0))) {
     if (kind === "folder") {
       // A dropped folder is a *local* path. Remotely the agent cannot read it, so
@@ -201,14 +277,21 @@ export async function pendingFromEntries(
       });
       continue;
     }
+    // A remote upload reads the whole file into memory; an oversized one is
+    // rejected before that. A local file is attached by its path (no bytes are
+    // read or copied), so its size is never limited.
+    if (isRemoteMode() && isOversizedFile(file)) {
+      oversizedFiles += 1;
+      continue;
+    }
     try {
       items.push(toPendingAttachment(file, await fileAttachment(file, chatId)));
     } catch (err) {
       console.error("[attachment] upload failed:", err);
-      failedFolders += 1;
+      failedFiles += 1;
     }
   }
-  return { items, failedFolders };
+  return { items, failedFolders, failedFiles, oversizedFiles };
 }
 
 /**
@@ -242,7 +325,12 @@ export async function chooseFolderAttachments(): Promise<PendingAttachment[]> {
   }));
 }
 
-/** Whether a file's bytes are too large to be attached at all. */
+/**
+ * Whether a file's bytes exceed what this app will carry through memory
+ * (`MAX_ATTACHMENT_BYTES`): a file uploaded to a remote backend, or a
+ * clipboard-synthesized paste persisted to disk. A local file already on disk is
+ * attached by its path — no bytes are read or copied — so it is not limited.
+ */
 export function isOversizedFile(file: File): boolean {
   return file.size > MAX_ATTACHMENT_BYTES;
 }

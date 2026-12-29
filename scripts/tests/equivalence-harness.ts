@@ -32,6 +32,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -64,8 +65,10 @@ import {
 } from "../../src/shared/constants/prompts";
 import {
   agentPrompt,
+  formatAttachmentBlock,
   splitAttachmentPrompt,
 } from "../../src/main/attachment-prompt";
+import { MAX_USER_ATTACHMENTS } from "../../src/shared/constants/attachments";
 import { getDB, initDatabase } from "../../src/main/db";
 import { setSetting } from "../../src/main/db/settings";
 import { SettingKeys } from "../../src/shared/constants/settings";
@@ -165,6 +168,7 @@ import {
   appendMessage,
   getMessageById,
   listMessages,
+  validateMessageAttachments,
 } from "../../src/main/db/messages";
 import { readWorkRooms } from "../../src/main/work-status";
 import {
@@ -1383,6 +1387,10 @@ async function main(): Promise<void> {
     // files are ones the app stored itself — a sentence the boss typed by hand must
     // never disappear (QA round 4).
     runAttachmentBlurbChecks();
+    // Attachment size limits: only bytes the app copies are capped (remote
+    // uploads, clipboard-synthesized pastes); a path-referenced file is metadata
+    // only and has no upper bound — the 83 MiB video case that started this.
+    await runAttachmentSizeChecks(dataRoot);
     // Project-level AGENTS.md: which folder a chat resolves to, what is read
     // from it, and how the two tool paths feed that resolver.
     await runProjectContextChecks();
@@ -1607,6 +1615,111 @@ function runRefNameChecks(): void {
  * swallowing a real message is data the boss cannot get back (the thread is where he
  * reads it).
  */
+/**
+ * Attachment size limits: the DB validator and the built-in tools accept a
+ * path-referenced file of any size (only the count / field-length bounds and
+ * the sane-size checks remain), the prompt line still carries the human size
+ * and path, and the `[Attachments]` block round-trips byte for byte.
+ *
+ * The tool check runs the real `imb_send_message` against a sparse 60 MiB file
+ * (never a >50 MiB patch of bytes in the repo) to prove the size rejection is
+ * gone end to end.
+ */
+async function runAttachmentSizeChecks(dataRoot: string): Promise<void> {
+  const bigSize = 87_070_716; // the 83 MiB video that started this
+  const bigPath = "/Users/boss/Downloads/2027 AI 学习指南 - 001.mp4";
+  const big: MessageAttachment = {
+    name: "2027 AI 学习指南 - 001.mp4",
+    size: bigSize,
+    type: "video/mp4",
+    path: bigPath,
+  };
+  const validated = validateMessageAttachments([big]);
+  check(
+    "validateMessageAttachments accepts an 83 MiB path attachment",
+    validated?.length === 1 &&
+      validated[0]?.name === big.name &&
+      validated[0]?.size === bigSize &&
+      validated[0]?.path === bigPath,
+    JSON.stringify(validated),
+  );
+  check(
+    "validateMessageAttachments still rejects negative / non-finite sizes",
+    throws(() => validateMessageAttachments([{ ...big, size: -1 }])) &&
+      throws(() => validateMessageAttachments([{ ...big, size: Infinity }])) &&
+      throws(() => validateMessageAttachments([{ ...big, size: Number.NaN }])),
+  );
+  check(
+    "validateMessageAttachments still caps the attachment count",
+    throws(() =>
+      validateMessageAttachments(
+        Array.from({ length: MAX_USER_ATTACHMENTS + 1 }, (_, index) => ({
+          ...big,
+          name: `part-${index}.mp4`,
+        })),
+      ),
+    ),
+  );
+
+  const block = formatAttachmentBlock([big]);
+  check(
+    "the prompt line for an 83 MiB file keeps its size label and path",
+    block === `[Attachments]\n- ${big.name} (video/mp4, 83.0 MB): ${bigPath}`,
+    block,
+  );
+  const split = splitAttachmentPrompt(agentPrompt("watch this", [big]));
+  check(
+    "the [Attachments] block round-trips for an 83 MiB file",
+    split.text === "watch this" &&
+      split.attachments.length === 1 &&
+      split.attachments[0]?.name === big.name &&
+      split.attachments[0]?.path === bigPath &&
+      split.attachments[0]?.sizeLabel === "83.0 MB",
+    JSON.stringify(split),
+  );
+
+  const createdChats: number[] = [];
+  const dir = join(dataRoot, "harness-attachment-size");
+  mkdirSync(dir, { recursive: true });
+  const bigFile = join(dir, "big-video.mp4");
+  // A sparse file: instant and ~0 disk blocks, yet `stat().size` is 60 MiB.
+  writeFileSync(bigFile, "");
+  truncateSync(bigFile, 60 * 1024 * 1024);
+  try {
+    const root = createChat("Harness attachment size root", [0]);
+    createdChats.push(root.id);
+    const tools = createTeamToolDefinitions({
+      env: { rootDir: tmpdir() },
+      employeeId: 0,
+      chatId: root.id,
+    });
+    const send = tools.find((tool) => tool.name === "imb_send_message");
+    if (!send)
+      throw new Error("the assistant tool set is missing imb_send_message");
+    const result = await callTeamTool(send, "harness-big-attachment", {
+      senderEmployeeId: 0,
+      chatId: root.id,
+      kind: "text",
+      content: "video attached",
+      notify: null,
+      attachments: [bigFile],
+    });
+    const payload = toolResultJson(result) as Record<string, unknown>;
+    const stored = listMessages(root.id).at(-1);
+    check(
+      "imb_send_message stores a 60 MiB file as path metadata",
+      typeof payload.id === "number" &&
+        stored?.id === payload.id &&
+        stored?.attachments?.length === 1 &&
+        stored.attachments[0]?.size === 60 * 1024 * 1024 &&
+        stored.attachments[0]?.path === bigFile,
+      JSON.stringify(stored?.attachments ?? []),
+    );
+  } finally {
+    deleteChats(createdChats);
+  }
+}
+
 function runAttachmentBlurbChecks(): void {
   const pasted = [{ name: "pasted-20261113-101010.png" }];
   const annotated = [

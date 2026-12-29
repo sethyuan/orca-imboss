@@ -5,10 +5,7 @@ import {
   BUILTIN_SET_CRON_MARKER,
   BUILTIN_TOOL_OPTIONS,
 } from "@shared/constants/agent_tools";
-import {
-  MAX_ATTACHMENT_BYTES,
-  MAX_TOOL_ATTACHMENTS,
-} from "@shared/constants/attachments";
+import { MAX_TOOL_ATTACHMENTS } from "@shared/constants/attachments";
 import { ASSISTANT_ID } from "@shared/constants/employees";
 import { IMAGE_GENERATION_ENABLED } from "@shared/constants/image-gen";
 import { MAX_PROJECT_FOLDER_PATH_LENGTH } from "@shared/constants/projects";
@@ -175,9 +172,6 @@ async function resolveAttachments(
     }
     if (!stats.isFile()) {
       throw new Error(`Attachment is neither a file nor a directory: ${path}`);
-    }
-    if (stats.size > MAX_ATTACHMENT_BYTES) {
-      throw new Error("Attachment is too large.");
     }
     result.push({
       name: basename(path),

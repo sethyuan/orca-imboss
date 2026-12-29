@@ -1,8 +1,5 @@
 import { chatPreviewBodyText } from "@shared/chat-preview";
-import {
-  MAX_ATTACHMENT_BYTES,
-  MAX_USER_ATTACHMENTS,
-} from "@shared/constants/attachments";
+import { MAX_USER_ATTACHMENTS } from "@shared/constants/attachments";
 import { ASSISTANT_ID } from "@shared/constants/employees";
 import type {
   AppendMessageOptions,
@@ -57,7 +54,6 @@ const MAX_STEP_NAME_LENGTH = 256;
 const MAX_STEP_TASK_LENGTH = 256;
 const MAX_ATTACH_NAME_LENGTH = 256;
 const MAX_ATTACH_TYPE_LENGTH = 128;
-const MAX_ATTACH_SIZE = MAX_ATTACHMENT_BYTES; // metadata only
 
 /**
  * Pictures kept on one image message. A re-roll appends, so the row doubles as
@@ -911,11 +907,12 @@ export function validateMessageAttachments(
     if (name.length === 0 || name.length > MAX_ATTACH_NAME_LENGTH) {
       throw new Error("Attachment name has invalid length.");
     }
+    // `size` is display / prompt metadata only — the bytes stay on disk and the
+    // agent reads them in place, so there is no upper bound here.
     if (
       typeof item.size !== "number" ||
       !Number.isFinite(item.size) ||
-      item.size < 0 ||
-      item.size > MAX_ATTACH_SIZE
+      item.size < 0
     ) {
       throw new Error("Attachment size is out of range.");
     }

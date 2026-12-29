@@ -17,6 +17,7 @@ import {
 } from "../../../../ask-draft";
 import {
   acceptWithinCap,
+  attachFailureNotice,
   chooseFolderAttachments,
   dropEntries,
   fileAttachment,
@@ -28,6 +29,7 @@ import {
   toPendingAttachment,
   type FileEntry,
 } from "../../../../attachment-pick";
+import { isRemoteMode } from "../../../../remote-files";
 import {
   toPlainAttachment,
   type PendingAttachment,
@@ -285,20 +287,13 @@ export function AskCard({
   const addEntries = async (entries: readonly FileEntry[]): Promise<void> => {
     if (entries.length === 0) return;
     setAttachNotice(null);
-    const { items, failedFolders } = await pendingFromEntries(
+    const { items, ...failures } = await pendingFromEntries(
       entries,
       capCount(entries.length),
       message.chatId,
     );
-    if (failedFolders > 0) {
-      setAttachNotice(
-        failedFolders === 1
-          ? t("Could not attach the folder.")
-          : t("Could not attach ${count} folders.", {
-              count: String(failedFolders),
-            }),
-      );
-    }
+    const notice = attachFailureNotice(failures);
+    if (notice !== null) setAttachNotice(notice);
     addAttachments(items);
   };
 
@@ -336,8 +331,17 @@ export function AskCard({
     setAttachNotice(null);
     const next: PendingAttachment[] = [];
     let failed = 0;
+    let oversized = 0;
     for (const file of files.slice(0, capCount(files.length))) {
-      if (imb.files.getPath(file)) {
+      const onDisk = imb.files.getPath(file) !== "";
+      // Only bytes this app copies are size-limited: a remote upload, or a
+      // clipboard-synthesized paste persisted to disk. A local file is attached
+      // by its path, so its size is never read into memory.
+      if (isOversizedFile(file) && (isRemoteMode() || !onDisk)) {
+        oversized += 1;
+        continue;
+      }
+      if (onDisk) {
         try {
           next.push(
             toPendingAttachment(
@@ -348,11 +352,6 @@ export function AskCard({
         } catch {
           failed += 1;
         }
-        continue;
-      }
-      // Reject oversized payloads before reading their bytes into memory.
-      if (isOversizedFile(file)) {
-        failed += 1;
         continue;
       }
       try {
@@ -366,15 +365,12 @@ export function AskCard({
         failed += 1;
       }
     }
-    if (failed > 0) {
-      setAttachNotice(
-        failed === 1
-          ? t("Could not attach the pasted file.")
-          : t("Could not attach ${count} pasted files.", {
-              count: String(failed),
-            }),
-      );
-    }
+    const notice = attachFailureNotice({
+      failedFiles: failed,
+      oversizedFiles: oversized,
+      pasted: true,
+    });
+    if (notice !== null) setAttachNotice(notice);
     addAttachments(next);
   };
 

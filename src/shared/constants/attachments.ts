@@ -11,9 +11,14 @@
 export const MAX_USER_ATTACHMENTS = 16;
 
 /**
- * Max byte size of a single attachment. Enforced by the main-process DB
- * validation, the built-in team tools and the composer's pasted-file store so
- * the limit can never drift between producers.
+ * Max byte size of one attachment **whose bytes this app carries**: a
+ * clipboard-synthesized paste persisted to disk, a file uploaded to a remote
+ * backend, an inbound integration download, and the copies written by image
+ * generation / annotation.
+ *
+ * Attachments referenced by an on-disk path (picked or dropped files, tool
+ * attachments, folders, conversation references) travel as metadata only — the
+ * model reads them in place — so no byte limit applies to them.
  */
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 
