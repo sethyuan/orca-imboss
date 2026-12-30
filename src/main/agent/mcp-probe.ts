@@ -258,7 +258,12 @@ async function runProbeSession(
       });
     };
 
-    const settingsManager = pi.SettingsManager.inMemory({});
+    // Same trust stance as the real employee sessions: the probe must not load
+    // `<cwd>/.pi/*` resources either.
+    const settingsManager = pi.SettingsManager.inMemory(
+      {},
+      { projectTrusted: false },
+    );
     const mcpExtension = pi.createMcpExtension({
       loadConfig: () => ({
         servers: [{ ...entry, config: probeConfig }],

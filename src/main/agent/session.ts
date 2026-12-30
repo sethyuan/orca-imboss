@@ -689,11 +689,18 @@ export class AgentSession {
     // loader's `reload()` re-reads settings from storage and would drop an
     // in-memory-only override; a disabled built-in-named folder then loses the
     // name to the real built-in copy, as intended.
-    const settingsManager = pi.SettingsManager.inMemory({
-      skills: BUILTIN_SKILL_NAMES.map(
-        (name) => `-${join(getAgentsSkillsDir(), name)}`,
-      ),
-    });
+    // The workdir is a user-chosen project directory, not a trusted source:
+    // keep Pi from loading `<cwd>/.pi/*` (extensions, prompts, skills, themes,
+    // settings, APPEND_SYSTEM.md, packages) without any confirmation flow.
+    // The SDK defaults `projectTrusted` to true when this option is omitted.
+    const settingsManager = pi.SettingsManager.inMemory(
+      {
+        skills: BUILTIN_SKILL_NAMES.map(
+          (name) => `-${join(getAgentsSkillsDir(), name)}`,
+        ),
+      },
+      { projectTrusted: false },
+    );
 
     // Enumeration of the active tools for this employee-session's `[tools]`
     // block: the SDK core tools use their base snippets; team `imb_*` tools use
