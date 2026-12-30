@@ -143,6 +143,10 @@ import { createEmployee } from "../../src/main/db/employees";
 import { deleteMessage } from "../../src/main/db/messages";
 import { normalizeRefName, wrapRefName } from "../../src/shared/ref-names";
 import {
+  buildNativeContextMenu,
+  type NativeContextMenuItem,
+} from "../../src/shared/context-menu";
+import {
   createChat,
   deleteChats,
   getChat,
@@ -1716,6 +1720,9 @@ async function main(): Promise<void> {
     // per-turn "the boss typed this" hint must compose and split byte-exactly,
     // or the session view would either lose the boss's words or show the hint.
     runBossDirectHintChecks();
+    // The default native context menu's content rules (applied by the desktop
+    // shell to right-clicks the renderer leaves alone).
+    runNativeContextMenuChecks();
     // The composer's reference encoding (what a picked `@`/`#` candidate writes
     // into the message). Pure and shared, so it is asserted here instead of
     // through the UI.
@@ -1853,6 +1860,139 @@ async function main(): Promise<void> {
  * These are the properties the session view depends on, so they are asserted
  * against the real functions rather than trusted:
  */
+function runNativeContextMenuChecks(): void {
+  const base = {
+    isEditable: false,
+    selectionText: "",
+    linkURL: "",
+    editFlags: {
+      canCut: false,
+      canCopy: false,
+      canPaste: false,
+      canSelectAll: false,
+    },
+  };
+  const allEnabled = {
+    canCut: true,
+    canCopy: true,
+    canPaste: true,
+    canSelectAll: true,
+  };
+  const ids = (items: NativeContextMenuItem[]): string[] =>
+    items.map((item) =>
+      item.type === "divider"
+        ? "divider"
+        : item.type === "role"
+          ? item.role
+          : item.action,
+    );
+  const enabled = (items: NativeContextMenuItem[]): boolean[] =>
+    items.flatMap((item) => (item.type === "divider" ? [] : [item.enabled]));
+
+  const editable = buildNativeContextMenu({
+    ...base,
+    isEditable: true,
+    editFlags: allEnabled,
+  });
+  check(
+    "an editable right-click offers cut/copy/paste/divider/select-all",
+    JSON.stringify(ids(editable)) ===
+      JSON.stringify(["cut", "copy", "paste", "divider", "selectAll"]) &&
+      enabled(editable).every((value) => value),
+    JSON.stringify(editable),
+  );
+
+  const editableDisabled = buildNativeContextMenu({
+    ...base,
+    isEditable: true,
+  });
+  check(
+    "edit items stay listed but disabled when the edit flags deny them",
+    JSON.stringify(ids(editableDisabled)) ===
+      JSON.stringify(["cut", "copy", "paste", "divider", "selectAll"]) &&
+      enabled(editableDisabled).every((value) => !value),
+    JSON.stringify(editableDisabled),
+  );
+
+  const selected = buildNativeContextMenu({
+    ...base,
+    selectionText: "selected words",
+    editFlags: { ...base.editFlags, canCopy: true },
+  });
+  check(
+    "a non-editable selection offers Copy only (no Select all)",
+    JSON.stringify(ids(selected)) === JSON.stringify(["copy"]) &&
+      JSON.stringify(enabled(selected)) === JSON.stringify([true]),
+    JSON.stringify(selected),
+  );
+
+  const plain = buildNativeContextMenu(base);
+  check(
+    "a right-click with nothing to act on shows no menu",
+    plain.length === 0,
+    JSON.stringify(plain),
+  );
+
+  const link = buildNativeContextMenu({
+    ...base,
+    linkURL: "https://example.com/page",
+  });
+  check(
+    "a safe link offers Open Link and Copy Link Address",
+    JSON.stringify(ids(link)) === JSON.stringify(["open-link", "copy-link"]),
+    JSON.stringify(link),
+  );
+
+  const unsafeLink = buildNativeContextMenu({
+    ...base,
+    linkURL: "javascript:alert(1)",
+  });
+  check(
+    "an unsafe link scheme offers only Copy Link Address",
+    JSON.stringify(ids(unsafeLink)) === JSON.stringify(["copy-link"]),
+    JSON.stringify(unsafeLink),
+  );
+
+  const linkAndEditable = buildNativeContextMenu({
+    ...base,
+    isEditable: true,
+    linkURL: "https://example.com/page",
+    editFlags: allEnabled,
+  });
+  check(
+    "a link inside an editable field puts a divider before the edit items",
+    JSON.stringify(ids(linkAndEditable)) ===
+      JSON.stringify([
+        "open-link",
+        "copy-link",
+        "divider",
+        "cut",
+        "copy",
+        "paste",
+        "divider",
+        "selectAll",
+      ]),
+    JSON.stringify(linkAndEditable),
+  );
+
+  const zhLabels = linkAndEditable.flatMap((item) =>
+    item.type === "divider" ? [] : [t(item.labelKey, undefined, "zh-CN")],
+  );
+  check(
+    "every menu label has a zh-CN translation",
+    JSON.stringify(zhLabels) ===
+      JSON.stringify([
+        "打开链接",
+        "复制链接地址",
+        "剪切",
+        "复制",
+        "粘贴",
+        "全选",
+      ]),
+    JSON.stringify(zhLabels),
+  );
+}
+
 function runBossDirectHintChecks(): void {
   const typed = "帮我把这份草稿整理成 SRT";
   const composed = withBossDirectHint(typed);

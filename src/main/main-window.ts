@@ -3,8 +3,10 @@ import { join } from "path";
 import icon from "../../resources/icon.png?asset";
 import trayColorIcon from "../../resources/tray/tray.png?asset";
 import trayTemplateIcon from "../../resources/tray/trayTemplate.png?asset";
+import { isSafeExternalUrl } from "@shared/external-links";
 import { t } from "@shared/l10n";
 import { getRemoteIncompatibility, isRemoteMode } from "./app-mode";
+import { installNativeContextMenu } from "./context-menu";
 import { isE2eHidden } from "./e2e-mode";
 import { getResolvedLocale } from "./locale";
 import {
@@ -211,6 +213,8 @@ export function createMainWindow(): BrowserWindow {
     }
   });
 
+  installNativeContextMenu(win);
+
   if (process.env["ELECTRON_RENDERER_URL"]) {
     win.loadURL(process.env["ELECTRON_RENDERER_URL"]);
   } else {
@@ -219,22 +223,6 @@ export function createMainWindow(): BrowserWindow {
 
   updateTrayMenu();
   return win;
-}
-
-/**
- * Only these schemes are ever handed to the OS. Chat content is model- and
- * user-authored, so an arbitrary `shell.openExternal` target (custom protocol,
- * `file:`, …) must never be reachable from a link.
- */
-function isSafeExternalUrl(rawUrl: string): boolean {
-  try {
-    const { protocol } = new URL(rawUrl);
-    return (
-      protocol === "http:" || protocol === "https:" || protocol === "mailto:"
-    );
-  } catch {
-    return false;
-  }
 }
 
 /**
