@@ -1,4 +1,5 @@
 import { app, ipcMain } from "electron";
+import { takePendingChatFocus } from "../pending-chat-focus";
 import { registerApiServerHandlers } from "./api-server";
 import { registerUpdaterHandlers } from "./updater";
 import { registerWindowHandlers } from "./window";
@@ -20,6 +21,16 @@ export function registerLocalHandlers(): void {
   // must be reachable from the mini-app iframe on this machine), so its controls
   // are local channels too.
   registerApiServerHandlers();
+  registerPendingFocusHandler();
+}
+
+/**
+ * One-shot pull of the chat a notification click asked for before the renderer
+ * existed (cold launch from Notification Center). Local in both modes: the
+ * click happened on this machine, so the pending id lives in this process.
+ */
+export function registerPendingFocusHandler(): void {
+  ipcMain.handle("chats:takePendingFocus", () => takePendingChatFocus());
 }
 
 /**

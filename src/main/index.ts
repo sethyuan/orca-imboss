@@ -56,7 +56,9 @@ import {
   markQuitting,
   showMainWindow,
 } from "./main-window";
+import { chatIdFromNotificationId } from "./desktop/notification-chat-id";
 import { stopAllMiniAppServers, syncMiniAppIndex } from "./mini-apps";
+import { setPendingChatFocus } from "./pending-chat-focus";
 import {
   parseRemoteArgs,
   RemoteArgsError,
@@ -207,6 +209,16 @@ app.on("before-quit", () => {
 app.on("activate", () => {
   if (!started) return;
   showMainWindow();
+});
+
+// Cold launch from one of our own OS notifications: macOS starts a fresh process
+// and hands the clicked notification's response to `ready` (darwin only). Park
+// the chat id for the renderer's one-shot `chats:takePendingFocus` pull.
+app.on("ready", (_event, launchInfo) => {
+  if (typeof launchInfo !== "object" || launchInfo === null) return;
+  const identifier = (launchInfo as { identifier?: unknown }).identifier;
+  const chatId = chatIdFromNotificationId(identifier);
+  if (chatId !== null) setPendingChatFocus(chatId);
 });
 
 app.whenReady().then(() => {

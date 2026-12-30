@@ -58,7 +58,7 @@ function isElement(node: HastNode): node is HastNode & {
 }
 
 /** True for elements the parser gave a `math`/`katex` class (pre-`rehype-katex` math nodes). */
-function hasMathClass(
+export function hasMathClass(
   properties: Record<string, unknown> | undefined,
 ): boolean {
   const className = properties?.className;

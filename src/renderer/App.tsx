@@ -11,6 +11,7 @@ import { EmployeesModule } from "./components/modules/employees/employees-module
 import { GroupChatModule } from "./components/modules/group-chat/group-chat-module";
 import { MiniAppModule } from "./components/modules/miniapp/miniapp-module";
 import { PathBrowserModal } from "./components/path-browser";
+import { PathLinkHost } from "./components/path-link-host";
 import { SettingsModule } from "./components/modules/settings/settings-module";
 import { SpendModule } from "./components/modules/spend/spend-module";
 import { WorkStatusHost } from "./components/modules/work-status/work-status-module/host";
@@ -47,6 +48,8 @@ export default function App(): React.JSX.Element {
       {/* Remote-only: the backend's folder picker, driven by any flow that
           needs a path on the server (see `remote-files.ts`). */}
       <PathBrowserModal />
+      {/* Path links in rendered messages (reader / image viewer / folder / reveal). */}
+      <PathLinkHost />
       <TtsNotice />
     </>
   );

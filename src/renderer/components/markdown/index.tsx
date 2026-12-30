@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import ReactMarkdown, {
@@ -19,8 +20,15 @@ import { cls } from "reactutils";
 import rehypeKatex from "rehype-katex";
 import type { PluggableList } from "unified";
 import { copyToClipboard } from "../../clipboard";
+import {
+  getKnownPathExistence,
+  requestPathExistence,
+  subscribePathExistence,
+} from "../../path-existence";
+import { openPathLink } from "../../path-link";
 import { IconCheck, IconCopy } from "../icons";
 import { MENTION_TAG, mentionPlugin } from "./mention";
+import { PATH_LINK_TAG, pathLinksPlugin } from "./path-links";
 import { REMARK_PLUGINS } from "./remark-plugins";
 import "./index.css";
 
@@ -220,6 +228,55 @@ function createComponents(
   };
   (components as Record<string, unknown>)[MENTION_TAG] = Mention;
 
+  // Absolute paths from `./path-links.ts`. The element stays plain (exactly
+  // the original text / inline code) unless main confirms the path exists on
+  // disk; then it becomes an inline <a> (an inline box, so it wraps inside
+  // inline code like the code text itself does, and `<a href>` inside an
+  // ask-card's <label> is interactive content that does not toggle the option).
+  const PathLink = (props: {
+    node?: { properties?: Record<string, unknown> };
+    children?: ReactNode;
+  }): React.JSX.Element => {
+    const raw = props.node?.properties?.path;
+    const path = typeof raw === "string" ? raw : "";
+    const exists = useSyncExternalStore(
+      useCallback(
+        (onChange: () => void) =>
+          path.length === 0
+            ? () => undefined
+            : subscribePathExistence(path, onChange),
+        [path],
+      ),
+      () => (path.length === 0 ? undefined : getKnownPathExistence(path)),
+    );
+    useEffect(() => {
+      if (path.length > 0 && exists === undefined) requestPathExistence(path);
+    }, [path, exists]);
+    if (path.length === 0) {
+      return <span className="imb-path-link-inert">{props.children}</span>;
+    }
+    if (exists !== true) return <>{props.children}</>;
+    return (
+      <a
+        className="imb-path-link"
+        href={path}
+        draggable={false}
+        data-path-link={path}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          openPathLink(path, event.currentTarget);
+        }}
+        onAuxClick={(event) => {
+          event.preventDefault();
+        }}
+      >
+        {props.children}
+      </a>
+    );
+  };
+  (components as Record<string, unknown>)[PATH_LINK_TAG] = PathLink;
+
   if (inline) {
     components.p = ({ children }) => <>{children}</>;
   } else {
@@ -237,6 +294,13 @@ export interface MarkdownProps {
   resolveMention?: (id: number) => string | null;
   /** When set, a resolved mention becomes a button that calls this with the id. */
   onMentionClick?: (id: number) => void;
+  /**
+   * Render absolute paths in the text (and inline code) as path links once they
+   * are confirmed to exist on disk. Off in the attachment reader's own
+   * Markdown, so a document preview never stacks another reader / viewer on
+   * top of itself.
+   */
+  linkifyPaths?: boolean;
 }
 
 /**
@@ -249,21 +313,24 @@ export const Markdown = memo(function Markdown({
   className,
   resolveMention,
   onMentionClick,
+  linkifyPaths = true,
 }: MarkdownProps): React.JSX.Element {
   const components = useMemo(
     () => createComponents(inline, onMentionClick),
     [inline, onMentionClick],
   );
-  // Run the mention plugin before `rehype-katex`: math is still a `code` /
-  // `math`-classed subtree the plugin skips, so a mention inside math is never
-  // rewritten either way.
+  // Run the mention and path plugins before `rehype-katex`: math is still a
+  // `code` / `math`-classed subtree the plugins skip, so a mention or a path
+  // inside math is never rewritten either way.
   const rehypePlugins = useMemo<PluggableList>(() => {
-    if (resolveMention === undefined) return REHYPE_PLUGINS;
-    return [
-      [mentionPlugin, { resolve: resolveMention }],
-      ...REHYPE_PLUGINS,
-    ] as PluggableList;
-  }, [resolveMention]);
+    const plugins: PluggableList = [];
+    if (resolveMention !== undefined) {
+      plugins.push([mentionPlugin, { resolve: resolveMention }]);
+    }
+    if (linkifyPaths) plugins.push(pathLinksPlugin);
+    if (plugins.length === 0) return REHYPE_PLUGINS;
+    return [...plugins, ...REHYPE_PLUGINS] as PluggableList;
+  }, [resolveMention, linkifyPaths]);
   const Wrapper = inline ? "span" : "div";
   return (
     <Wrapper

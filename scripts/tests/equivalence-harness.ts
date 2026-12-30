@@ -185,7 +185,11 @@ import {
   type TaskProgressReminderDeps,
 } from "../../src/main/task-progress-reminder";
 import { getDbPath } from "../../src/main/data-dir";
-import { getOsNotifier, setPlatform } from "../../src/main/platform";
+import {
+  getOsNotifier,
+  getRevealer,
+  setPlatform,
+} from "../../src/main/platform";
 import {
   databaseMaintenanceDeps,
   forgetDatabaseMaintenanceState,
@@ -238,6 +242,24 @@ import { subscribers } from "../../src/main/server/subscribers";
 import { APP_VERSION } from "../../src/main/version";
 import protoSource from "../../src/main/rpc/imboss.proto?raw";
 import { isPreviewableImagePath } from "../../src/shared/image-attachments";
+import {
+  displayNameForPath,
+  isAbsolutePosixPathText,
+  isAbsoluteWindowsPathText,
+  MAX_PATH_TEXT_LENGTH,
+  pathInCodeSpan,
+  splitTextPaths,
+  type PathTargetInfo,
+} from "../../src/shared/path-links";
+import { registerFileHandlers } from "../../src/main/ipc/files";
+import {
+  chatIdFromNotificationId,
+  chatNotificationId,
+} from "../../src/main/desktop/notification-chat-id";
+import {
+  setPendingChatFocus,
+  takePendingChatFocus,
+} from "../../src/main/pending-chat-focus";
 
 const TOKEN = "equivalence-harness-token-0123456789";
 
@@ -1353,6 +1375,325 @@ function runAttachmentReaderChecks(dataRoot: string): void {
   READ_CASES.push({ channel: "files:readDraftDocument", args: [other] });
 }
 
+/**
+ * Path links in message text: the shared splitter rule (which strings are an
+ * absolute path, and where it ends inside running prose), the main channels a
+ * clicked path link calls (`files:pathTarget`, `files:openFolderPath`,
+ * `files:revealPath`) against a fake revealer, the notification-id helpers of
+ * the cold-start notification route, and the one-shot pending-chat pull.
+ */
+async function runPathLinkChecks(dataRoot: string): Promise<void> {
+  const summarize = (text: string): string =>
+    splitTextPaths(text)
+      .map((part) => (part.type === "path" ? `<${part.path}>` : part.value))
+      .join("");
+
+  check(
+    "a path in prose is split out as a link",
+    summarize("See /Users/x/report.md for details") ===
+      "See </Users/x/report.md> for details",
+    summarize("See /Users/x/report.md for details"),
+  );
+  check(
+    "sentence punctuation around a path stays plain text",
+    summarize("(/Users/x/report.md).") === "(</Users/x/report.md>)." &&
+      summarize("（/Users/x/report.md）。") === "（</Users/x/report.md>）。" &&
+      summarize("at /Users/x/a.md, then") === "at </Users/x/a.md>, then",
+    summarize("(/Users/x/report.md)."),
+  );
+  check(
+    "a path glued to Chinese prose is still a link",
+    summarize("路径：/Users/x/report.md，然后") ===
+      "路径：</Users/x/report.md>，然后" &&
+      summarize("见/Users/x/report.md。") === "见</Users/x/report.md>。",
+    summarize("路径：/Users/x/report.md，然后"),
+  );
+  check(
+    "balanced brackets stay in the path, unbalanced trailing ones do not",
+    summarize("shot /tmp/a(1).png done") === "shot </tmp/a(1).png> done" &&
+      summarize("/tmp/a(1).png)") === "</tmp/a(1).png>)",
+    summarize("/tmp/a(1).png)"),
+  );
+  check(
+    "URLs, fractions and glued identifiers never yield a path",
+    summarize("https://example.com/Users/x/a.md") ===
+      "https://example.com/Users/x/a.md" &&
+      summarize("1/2/3 and 4/5") === "1/2/3 and 4/5" &&
+      summarize("foo/Users/x") === "foo/Users/x" &&
+      summarize("and/or") === "and/or" &&
+      summarize("path:/Users/x") === "path:/Users/x",
+    summarize("https://example.com/Users/x/a.md"),
+  );
+  check(
+    "a POSIX path needs a non-slash segment right after the slash",
+    summarize("/ and //host/share") === "/ and //host/share",
+    summarize("/ and //host/share"),
+  );
+  check(
+    "boundary punctuation (=, dashes, ellipsis, arrow) lets a glued path through",
+    summarize("cwd=/Users/x/a.md") === "cwd=</Users/x/a.md>" &&
+      summarize("dir=C:\\Users\\x\\a.md") === "dir=<C:\\Users\\x\\a.md>" &&
+      summarize("结论—/Users/x/a.md") === "结论—</Users/x/a.md>" &&
+      summarize("输出…/Users/x/a.md") === "输出…</Users/x/a.md>" &&
+      summarize("→/Users/x/a.md") === "→</Users/x/a.md>",
+    summarize("cwd=/Users/x/a.md"),
+  );
+  check(
+    "Windows drive paths are split out and trimmed like POSIX ones",
+    summarize("at C:\\Users\\x\\a.md.") === "at <C:\\Users\\x\\a.md>." &&
+      summarize("see C:/Users/x/a.md，ok") === "see <C:/Users/x/a.md>，ok" &&
+      summarize("abcC:\\Users\\x") === "abcC:\\Users\\x",
+    summarize("at C:\\Users\\x\\a.md."),
+  );
+  check(
+    "an over-long path is not turned into a link",
+    summarize(`/${"a".repeat(MAX_PATH_TEXT_LENGTH)}`) ===
+      `/${"a".repeat(MAX_PATH_TEXT_LENGTH)}`,
+  );
+
+  check(
+    "an inline code span is a path only when the whole span is one",
+    pathInCodeSpan("/Users/x/My Doc/report.md") ===
+      "/Users/x/My Doc/report.md" &&
+      pathInCodeSpan("  /Users/x/a.md  ") === "/Users/x/a.md" &&
+      pathInCodeSpan("C:\\Users\\x\\a.md") === "C:\\Users\\x\\a.md" &&
+      pathInCodeSpan("data/visual-blocks.csv") === null &&
+      pathInCodeSpan("frames/") === null &&
+      pathInCodeSpan("some_var") === null &&
+      pathInCodeSpan("/") === null &&
+      pathInCodeSpan("") === null,
+  );
+  check(
+    "whole-string absolute path predicates reject relative / malformed input",
+    isAbsolutePosixPathText("/a/b") &&
+      !isAbsolutePosixPathText("a/b") &&
+      !isAbsolutePosixPathText("//a/b") &&
+      isAbsoluteWindowsPathText("C:\\a") &&
+      isAbsoluteWindowsPathText("d:/a") &&
+      !isAbsoluteWindowsPathText("C:a") &&
+      !isAbsoluteWindowsPathText("C:\\a?b") &&
+      !isAbsoluteWindowsPathText("a/b"),
+  );
+  check(
+    "the display name is the last segment for either separator",
+    displayNameForPath("/Users/x/frames/") === "frames" &&
+      displayNameForPath("C:\\Users\\x\\a.md") === "a.md" &&
+      displayNameForPath("/") === "/",
+  );
+
+  check(
+    "notification ids round-trip a chat id and reject anything else",
+    chatNotificationId(7) === "imboss:chat:7" &&
+      chatIdFromNotificationId(chatNotificationId(7)) === 7 &&
+      chatIdFromNotificationId("imboss:chat:0") === null &&
+      chatIdFromNotificationId("imboss:chat:7x") === null &&
+      chatIdFromNotificationId("other") === null &&
+      chatIdFromNotificationId(null) === null,
+  );
+  setPendingChatFocus(5);
+  const pendingFirst = takePendingChatFocus();
+  const pendingSecond = takePendingChatFocus();
+  setPendingChatFocus(0);
+  check(
+    "taking the pending chat focus consumes it once",
+    pendingFirst === 5 &&
+      pendingSecond === null &&
+      takePendingChatFocus() === null,
+    `${String(pendingFirst)}/${String(pendingSecond)}`,
+  );
+
+  // The real channels a clicked path link calls, against a fake revealer.
+  const handlers = new Map<string, Handler>();
+  registerFileHandlers(createMapBinder(handlers));
+  const call = async (channel: string, value: unknown): Promise<unknown> => {
+    const handler = handlers.get(channel);
+    if (!handler) throw new Error(`channel not registered: ${channel}`);
+    return await handler(referenceContext(), value);
+  };
+  const opened: string[] = [];
+  const revealed: string[] = [];
+  const previousRevealer = getRevealer();
+  setPlatform({
+    revealer: {
+      showItemInFolder: (path) => {
+        revealed.push(path);
+      },
+      openPath: async (path) => {
+        opened.push(path);
+        return "";
+      },
+    },
+  });
+  const root = join(dataRoot, "harness-path-links");
+  const frames = join(root, "frames");
+  mkdirSync(frames, { recursive: true });
+  const md = join(root, "report.md");
+  writeFileSync(md, "# Report\n");
+  const txt = join(root, "notes.txt");
+  writeFileSync(txt, "hello\n");
+  const png = join(root, "pic.png");
+  writeFileSync(png, "png-bytes");
+  const other = join(root, "data.bin");
+  writeFileSync(other, "bin");
+  const gone = join(root, "gone.md");
+  const targetOf = async (path: unknown): Promise<PathTargetInfo> =>
+    (await call("files:pathTarget", path)) as PathTargetInfo;
+  try {
+    const mdInfo = await targetOf(md);
+    check(
+      "pathTarget classifies a markdown file with its reader kind and size",
+      mdInfo.status === "file" &&
+        mdInfo.name === "report.md" &&
+        mdInfo.readerKind === "markdown" &&
+        mdInfo.image === false &&
+        mdInfo.size === 9,
+      JSON.stringify(mdInfo),
+    );
+    const txtInfo = await targetOf(txt);
+    check(
+      "pathTarget classifies a txt file as text reader",
+      txtInfo.status === "file" && txtInfo.readerKind === "text",
+      JSON.stringify(txtInfo),
+    );
+    const pngInfo = await targetOf(png);
+    check(
+      "pathTarget flags a previewable image for the image viewer",
+      pngInfo.status === "file" &&
+        pngInfo.readerKind === null &&
+        pngInfo.image === true,
+      JSON.stringify(pngInfo),
+    );
+    const otherInfo = await targetOf(other);
+    check(
+      "pathTarget leaves an unknown file for reveal-in-folder",
+      otherInfo.status === "file" &&
+        otherInfo.readerKind === null &&
+        otherInfo.image === false,
+      JSON.stringify(otherInfo),
+    );
+    const folderInfo = await targetOf(frames);
+    check(
+      "pathTarget reports a folder as a folder",
+      folderInfo.status === "folder" &&
+        folderInfo.name === "frames" &&
+        folderInfo.size === null,
+      JSON.stringify(folderInfo),
+    );
+    const missingInfo = await targetOf(gone);
+    check(
+      "pathTarget reports a missing path without reading anything",
+      missingInfo.status === "missing" && missingInfo.name === "gone.md",
+      JSON.stringify(missingInfo),
+    );
+    check(
+      "pathTarget treats relative / oversized / NUL paths as missing",
+      (await targetOf("relative/x.md")).status === "missing" &&
+        (await targetOf(`/${"a".repeat(MAX_PATH_TEXT_LENGTH)}`)).status ===
+          "missing" &&
+        (await targetOf("/tmp/a\0b")).status === "missing" &&
+        (await targetOf(42)).status === "missing",
+    );
+
+    // Batch existence probe: only real existing paths may be linkified.
+    const probed = (await call("files:existingPaths", [
+      md,
+      frames,
+      other,
+      gone,
+      md,
+      "relative/x.md",
+      `/${"a".repeat(MAX_PATH_TEXT_LENGTH)}`,
+      "/tmp/a\0b",
+      42,
+      null,
+    ])) as string[];
+    check(
+      "existingPaths answers only the existing absolute paths, in order and deduplicated",
+      Array.isArray(probed) &&
+        probed.length === 3 &&
+        probed[0] === md &&
+        probed[1] === frames &&
+        probed[2] === other,
+      JSON.stringify(probed),
+    );
+    const probedNonArray = (await call("files:existingPaths", {
+      path: md,
+    })) as string[];
+    const probedEmpty = (await call("files:existingPaths", [])) as string[];
+    check(
+      "existingPaths refuses a non-array argument and an empty batch",
+      Array.isArray(probedNonArray) &&
+        probedNonArray.length === 0 &&
+        probedEmpty.length === 0,
+      JSON.stringify({ probedNonArray, probedEmpty }),
+    );
+    READ_CASES.push({
+      channel: "files:existingPaths",
+      args: [[md, frames, other, gone, md, "relative/x.md", 42]],
+    });
+
+    await call("files:openFolderPath", frames);
+    check(
+      "openFolderPath opens an existing directory through the revealer",
+      opened.length === 1 && opened[0] === frames,
+      JSON.stringify(opened),
+    );
+    let folderRefusals = 0;
+    for (const bad of [other, gone, "relative/dir", 7]) {
+      try {
+        await call("files:openFolderPath", bad);
+      } catch {
+        folderRefusals += 1;
+      }
+    }
+    check(
+      "openFolderPath refuses a file, a missing path, a relative path and a non-string",
+      folderRefusals === 4 && opened.length === 1,
+      `${folderRefusals} refusals, opened=${JSON.stringify(opened)}`,
+    );
+    await call("files:revealPath", other);
+    check(
+      "revealPath reveals an existing file through the revealer",
+      revealed.length === 1 && revealed[0] === other,
+      JSON.stringify(revealed),
+    );
+    let revealRefusals = 0;
+    for (const bad of [gone, "relative/file", 7]) {
+      try {
+        await call("files:revealPath", bad);
+      } catch {
+        revealRefusals += 1;
+      }
+    }
+    check(
+      "revealPath refuses a missing path, a relative path and a non-string",
+      revealRefusals === 3 && revealed.length === 1,
+      `${revealRefusals} refusals, revealed=${JSON.stringify(revealed)}`,
+    );
+    // A macOS package directory is a directory on disk but `openPath` would
+    // launch it as an application — it is revealed instead.
+    const appBundle = join(root, "Calculator.app");
+    mkdirSync(join(appBundle, "Contents"), { recursive: true });
+    await call("files:openFolderPath", appBundle);
+    await call("files:openFolderPath", `${appBundle}/`);
+    check(
+      "openFolderPath reveals a package directory (.app) instead of launching it",
+      opened.length === 1 &&
+        revealed.length === 3 &&
+        revealed[1] === appBundle &&
+        revealed[2] === `${appBundle}/`,
+      `opened=${JSON.stringify(opened)} revealed=${JSON.stringify(revealed)}`,
+    );
+
+    READ_CASES.push({ channel: "files:pathTarget", args: [md] });
+    READ_CASES.push({ channel: "files:pathTarget", args: [frames] });
+    READ_CASES.push({ channel: "files:pathTarget", args: [other] });
+    READ_CASES.push({ channel: "files:pathTarget", args: [gone] });
+  } finally {
+    setPlatform({ revealer: previousRevealer });
+  }
+}
+
 async function main(): Promise<void> {
   const suite = readSuite();
   const dataRoot = mkdtempSync(join(tmpdir(), "imboss-equivalence-"));
@@ -1431,6 +1772,11 @@ async function main(): Promise<void> {
     // (link bridge + CSP, directory containment incl. symlinks) and the real
     // channels the reader calls on message attachments / draft paths.
     runAttachmentReaderChecks(dataRoot);
+
+    // Path links in message text: the shared splitter rule, the main channels a
+    // clicked link calls (against a fake revealer), the notification-id
+    // helpers and the one-shot pending-chat pull.
+    await runPathLinkChecks(dataRoot);
 
     // The task-progress reminder wakes the assistant about unfinished task
     // groups: its classification, cadence and guards are asserted here against

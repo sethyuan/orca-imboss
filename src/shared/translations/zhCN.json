@@ -492,6 +492,7 @@
   "Parent folder": "上一级文件夹",
   "Paste ids to add several models at once.": "粘贴模型 ID 可一次添加多个模型。",
   "Paste the authorization code first.": "请先粘贴授权码。",
+  "Path not found": "路径不存在",
   "Pending": "未开始",
   "Pick a common project from the composer's attach menu to attach its folder and add its tags to the conversation in one click.": "在输入框的附件菜单里选择常用项目，即可一键附加其文件夹并给对话打上对应标签。",
   "Pin": "置顶",

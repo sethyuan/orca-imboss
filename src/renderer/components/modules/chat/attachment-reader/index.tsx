@@ -840,7 +840,7 @@ export function AttachmentReader({
       body = (
         <div className="imb-reader-scroll">
           <div className="imb-reader-sheet">
-            <Markdown content={layerLoaded.text} />
+            <Markdown content={layerLoaded.text} linkifyPaths={false} />
           </div>
         </div>
       );

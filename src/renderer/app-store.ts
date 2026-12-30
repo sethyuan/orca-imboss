@@ -1803,6 +1803,17 @@ export async function initAppStore(): Promise<void> {
 
   // Read-aloud playback: chunk queue, speaking state and the playback rate.
   initTtsPlayer();
+
+  // A cold launch from a notification click (main parked the chat id before this
+  // renderer existed): land on that chat, now that the listeners above are in
+  // place — before the first render, so the other module never flashes.
+  const pendingFocus = await imb.chats
+    .takePendingFocus()
+    .catch((err: unknown) => {
+      console.error("[chats:pendingFocus]", err);
+      return null;
+    });
+  if (pendingFocus !== null) await appStore.focusChat(pendingFocus);
 }
 
 /**

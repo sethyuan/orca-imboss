@@ -1,5 +1,6 @@
 import { DEFAULT_LOCALE } from "@shared/constants/locales";
 import type { AttachmentDocumentResult } from "@shared/attachment-reader";
+import type { PathTargetInfo } from "@shared/path-links";
 import type {
   AgentPrompt,
   AgentPromptInput,
@@ -191,6 +192,34 @@ const api = {
         "files:readDraftDocument",
         path,
       ) as Promise<AttachmentDocumentResult>,
+    /**
+     * Read an absolute path from a message path link as a reader document. Same
+     * channel and trust model as `readDraftDocument`: main gates the extension,
+     * caps the size and rejects non-regular files.
+     */
+    readPathDocument: (path: string) =>
+      ipcRenderer.invoke(
+        "files:readDraftDocument",
+        path,
+      ) as Promise<AttachmentDocumentResult>,
+    /**
+     * Which of a batch of candidate absolute paths from message text exist on
+     * disk. Path links are only rendered for paths in the answer.
+     */
+    existingPaths: (paths: string[]) =>
+      ipcRenderer.invoke("files:existingPaths", paths) as Promise<string[]>,
+    /**
+     * Classify one absolute path that a message rendered as a link: existing
+     * folder / file (with its reader kind or image flag) or missing.
+     */
+    pathTarget: (path: string) =>
+      ipcRenderer.invoke("files:pathTarget", path) as Promise<PathTargetInfo>,
+    /** Open a folder in the OS file manager (existing absolute directory only). */
+    openFolderPath: (path: string) =>
+      ipcRenderer.invoke("files:openFolderPath", path) as Promise<void>,
+    /** Reveal a file in its folder (OS file manager). */
+    revealPath: (path: string) =>
+      ipcRenderer.invoke("files:revealPath", path) as Promise<void>,
     /**
      * Choose one or more folders from the native directory dialog. Resolves to
      * the folder name + absolute path, or `null` when cancelled. The path is
@@ -425,6 +454,12 @@ const api = {
       cb: (payload: { chatId: number; unread: number }) => void,
     ) => on<{ chatId: number; unread: number }>("chats:unreadChanged", cb),
     onFocus: (cb: (chatId: number) => void) => on<number>("chat:focus", cb),
+    /**
+     * One-shot pull of the chat a notification click asked for before the
+     * renderer was listening (cold launch from Notification Center). Clears it.
+     */
+    takePendingFocus: () =>
+      ipcRenderer.invoke("chats:takePendingFocus") as Promise<number | null>,
     onChanged: (cb: (payload: { chatId: number }) => void) =>
       on<{ chatId: number }>("chats:changed", cb),
     onDeleted: (cb: (payload: { chatIds: number[] }) => void) =>

@@ -255,6 +255,21 @@ function dialogProxies(client: RemoteClient): Record<string, Handler> {
       if (opened) throw new Error(opened);
     },
 
+    // Path links in message text name a path on the *backend's* filesystem, so
+    // "open the folder" / "reveal the file" have nothing to do on this machine.
+    // The reader and the image viewer still work (backend reads / streams).
+    "files:openFolderPath": async () => {
+      throw new Error(
+        "The folder lives on the backend and cannot be opened on this machine.",
+      );
+    },
+
+    "files:revealPath": async () => {
+      throw new Error(
+        "The file lives on the backend and cannot be shown in a folder on this machine.",
+      );
+    },
+
     "employees:importInspect": async () => {
       const local = await pickLocalOpenPath([
         {

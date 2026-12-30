@@ -6,6 +6,7 @@ import electronUpdater from "electron-updater";
 import { basename } from "path";
 import { isDatabaseReady } from "./db";
 import { getSetting, setSetting } from "./db/settings";
+import { showRetainedNotification } from "./desktop/retained-notification";
 import { markQuitting, showMainWindow } from "./main-window";
 import { sendToRenderer } from "./notifications";
 
@@ -259,13 +260,14 @@ function notifyUpdateAvailable(version: string): void {
     }
   }
 
-  const notification = new Notification({
-    title: t("A new version of imboss is available"),
-    body: t("Click to view and update to v${version}.", { version }),
-  });
-  notification.on("click", () => {
-    showMainWindow();
-    sendToRenderer("settings:focus", "about");
-  });
-  notification.show();
+  showRetainedNotification(
+    {
+      title: t("A new version of imboss is available"),
+      body: t("Click to view and update to v${version}.", { version }),
+    },
+    () => {
+      showMainWindow();
+      sendToRenderer("settings:focus", "about");
+    },
+  );
 }

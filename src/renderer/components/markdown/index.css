@@ -159,6 +159,43 @@ button.imb-mention:focus-visible {
   color: inherit;
 }
 
+/* Absolute paths that exist on disk (see markdown/path-links.ts and
+   path-existence.ts). An inline <a> on purpose: it is keyboard reachable and
+   wraps inside inline code exactly like the code text itself does (a <button>
+   is not an inline box, which stretched the code background instead of
+   wrapping). Prose links already pick up the `.imb-markdown a` rule; inside
+   inline code the code look stays and the underline carries the affordance. */
+a.imb-path-link {
+  cursor: pointer;
+}
+
+/* The global `:focus-visible { outline: none }` (styles/base.css) removes the
+   outline, so the link needs the same box-shadow ring as `button.imb-mention`. */
+a.imb-path-link:focus-visible {
+  outline: none;
+  box-shadow: var(--imb-focus-ring);
+  border-radius: var(--imb-radius-sm);
+}
+
+.imb-markdown code a.imb-path-link {
+  color: inherit;
+  font-family: var(--imb-font-mono);
+  font-size: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--imb-muted);
+  text-underline-offset: 2px;
+  border-radius: var(--imb-radius-sm);
+}
+
+.imb-markdown code a.imb-path-link:hover,
+.imb-markdown code a.imb-path-link:focus-visible {
+  text-decoration-color: currentColor;
+}
+
+.imb-path-link-inert {
+  color: inherit;
+}
+
 .imb-markdown img {
   display: block;
   max-width: 100%;
