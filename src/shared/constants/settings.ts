@@ -32,6 +32,12 @@ export const SettingKeys = {
    * `shared/types/tts.ts`). The API key lives in `tts.json`, never here.
    */
   TtsConfig: "app.tts.config",
+  /**
+   * In-app notification sound: one of the `NOTIFICATION_SOUND_OPTIONS` ids,
+   * `NOTIFICATION_SOUND_OFF`, or absent (= the default sound). See
+   * `src/shared/constants/notification-sound.ts` and `renderer/sound.ts`.
+   */
+  NotificationSound: "ui.notificationSound",
   ThemeMode: "ui.theme.mode",
   ThemeColor: "ui.theme.color",
   Module: "ui.module",

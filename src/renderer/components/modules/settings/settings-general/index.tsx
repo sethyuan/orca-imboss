@@ -3,6 +3,12 @@ import {
   chatRetentionDays,
 } from "@shared/constants/chat-retention";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "@shared/constants/locales";
+import {
+  DEFAULT_NOTIFICATION_SOUND,
+  NOTIFICATION_SOUND_OFF,
+  NOTIFICATION_SOUND_OPTIONS,
+  sanitizeNotificationSound,
+} from "@shared/constants/notification-sound";
 import { SettingKeys } from "@shared/constants/settings";
 import { AUTO_SKILL_OFF, AUTO_SKILL_ON } from "@shared/constants/skills";
 import { t } from "@shared/l10n";
@@ -16,6 +22,10 @@ import { useApp } from "../../../../app-store";
 import { setLocale } from "../../../../locale";
 import { modelSelectOptions } from "../../../../model-options";
 import { chooseRemoteDirectory, isRemoteMode } from "../../../../remote-files";
+import {
+  previewNotificationSound,
+  setNotificationSound,
+} from "../../../../sound";
 import {
   thinkingLevelsFor,
   thinkingSelectOptions,
@@ -64,6 +74,9 @@ export function SettingsGeneral(): React.JSX.Element {
   const [windowShortcutError, setWindowShortcutError] = useState<string | null>(
     null,
   );
+  const [notificationSound, setNotificationSoundState] = useState(
+    DEFAULT_NOTIFICATION_SOUND,
+  );
   const envTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const persistEnv = useCallback((next: EnvVar[]): void => {
@@ -86,6 +99,7 @@ export function SettingsGeneral(): React.JSX.Element {
         models,
         workDir,
         windowShortcut,
+        notificationSoundStored,
       ] = await Promise.all([
         imb.settings.get(SettingKeys.DefaultModel),
         imb.settings.get(SettingKeys.ImageModel),
@@ -96,6 +110,7 @@ export function SettingsGeneral(): React.JSX.Element {
         imb.models.list(),
         imb.workdir.get(),
         imb.windowControls.getShortcut(),
+        imb.settings.get(SettingKeys.NotificationSound),
       ]);
       if (!alive) return;
       setDefaultModel(defaultModelStored ?? "");
@@ -111,6 +126,9 @@ export function SettingsGeneral(): React.JSX.Element {
       setModels(models);
       setWorkdir(workDir);
       setWindowShortcut(windowShortcut);
+      setNotificationSoundState(
+        sanitizeNotificationSound(notificationSoundStored),
+      );
     })();
     return () => {
       alive = false;
@@ -139,6 +157,13 @@ export function SettingsGeneral(): React.JSX.Element {
       SettingKeys.AutoSkill,
       next ? AUTO_SKILL_ON : AUTO_SKILL_OFF,
     );
+  }
+
+  function changeNotificationSound(value: string): void {
+    setNotificationSoundState(value);
+    // A failed write only loses the pick across restarts; it still applies now.
+    void setNotificationSound(value).catch(() => {});
+    if (value !== NOTIFICATION_SOUND_OFF) previewNotificationSound(value);
   }
 
   function persistRetention(value: string): void {
@@ -380,6 +405,38 @@ export function SettingsGeneral(): React.JSX.Element {
             }
             onCommit={commitWindowShortcut}
           />
+        </Field>
+
+        <Field
+          label={t("Notification sound")}
+          htmlFor="imb-notification-sound"
+          hint={t(
+            "Played when a message arrives in one of your own conversations. Task groups, muted conversations and app notices stay silent.",
+          )}
+        >
+          <div className="imb-settings-sound-row">
+            <Select
+              id="imb-notification-sound"
+              label={t("Notification sound")}
+              value={notificationSound}
+              options={[
+                ...NOTIFICATION_SOUND_OPTIONS.map((option) => ({
+                  value: option.id,
+                  label: t(option.labelKey),
+                })),
+                { value: NOTIFICATION_SOUND_OFF, label: t("Off") },
+              ]}
+              onChange={changeNotificationSound}
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={notificationSound === NOTIFICATION_SOUND_OFF}
+              onClick={() => previewNotificationSound()}
+            >
+              {t("Preview sound")}
+            </Button>
+          </div>
         </Field>
 
         <div className="imb-settings-env-section">

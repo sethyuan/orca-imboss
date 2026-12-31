@@ -32,7 +32,7 @@ import {
 } from "./chat-draft";
 import { type PendingComment } from "./comment-draft";
 import { updateLocale } from "./locale";
-import { playNotificationSound } from "./sound";
+import { applyNotificationSound, playNotificationSound } from "./sound";
 import { initTtsPlayer, stopTts } from "./tts-player";
 import type { TtsUtteranceSource } from "@shared/types";
 import { updateThemeState } from "./theme";
@@ -1654,8 +1654,10 @@ export async function initAppStore(): Promise<void> {
     imb.theme.get(),
     imb.settings.get(SettingKeys.Module),
     imb.settings.get(SettingKeys.MiniAppActive),
-  ]).then(([theme, storedModule, storedMiniApp]) => {
+    imb.settings.get(SettingKeys.NotificationSound),
+  ]).then(([theme, storedModule, storedMiniApp, storedSound]) => {
     updateThemeState(theme);
+    applyNotificationSound(storedSound);
     if (storedModule) {
       const legacySection = LEGACY_MODULE_SECTIONS[storedModule] ?? null;
       if (legacySection !== null) {

@@ -4,6 +4,17 @@
   gap: var(--imb-space-2);
 }
 
+.imb-settings-sound-row {
+  display: flex;
+  align-items: center;
+  gap: var(--imb-space-2);
+}
+
+.imb-settings-sound-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
 .imb-settings-workdir-row .imb-workdir-path {
   flex: 1;
   min-width: 0;
