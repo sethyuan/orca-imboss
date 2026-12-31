@@ -409,7 +409,6 @@ export function SettingsGeneral(): React.JSX.Element {
 
         <Field
           label={t("Notification sound")}
-          htmlFor="imb-notification-sound"
           hint={t(
             "Played when a message arrives in one of your own conversations. Task groups, muted conversations and app notices stay silent.",
           )}
