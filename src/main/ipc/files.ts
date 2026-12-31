@@ -6,11 +6,7 @@ import {
 } from "@shared/image-attachments";
 import { readerKindForPath } from "@shared/attachment-reader";
 import { t } from "@shared/l10n";
-import {
-  displayNameForPath,
-  MAX_PATH_TEXT_LENGTH,
-  type PathTargetInfo,
-} from "@shared/path-links";
+import { displayNameForPath, type PathTargetInfo } from "@shared/path-links";
 import { basename, isAbsolute } from "path";
 import { randomUUID } from "crypto";
 import {
@@ -23,6 +19,7 @@ import {
   type Stats,
 } from "fs";
 import { getRevealer } from "../platform";
+import { resolveMessagePath } from "../message-paths";
 import {
   deletePastedFile,
   savePastedFile,
@@ -189,8 +186,8 @@ export function registerFileHandlers(bind: Binder): void {
    * one of those four readable kinds.
    */
   bind("files:readDraftDocument", (_ctx, path: unknown) => {
-    const safePath = assertString(path, "attachment path");
-    if (!isAbsolute(safePath)) {
+    const safePath = resolveMessagePath(assertString(path, "attachment path"));
+    if (safePath === null) {
       throw new Error("The attachment path must be absolute.");
     }
     return readAttachmentDocument(safePath);
@@ -253,10 +250,12 @@ export function registerFileHandlers(bind: Binder): void {
   );
 
   /**
-   * Answer which of a batch of candidate absolute paths from message text exist
-   * on disk. A path only becomes a link once it is in the answer, so nothing
-   * fabricated in prose gets link styling. Bounded in count and length; only
-   * `exists` is checked (no reads, no type inspection).
+   * Answer which of a batch of candidate paths from message text exist on disk.
+   * A path only becomes a link once it is in the answer, so nothing fabricated
+   * in prose gets link styling. Each candidate is answered with the string the
+   * renderer sent (so `~/…` keeps its original spelling) after resolving it
+   * through `resolveMessagePath`. Bounded in count and length; only `exists` is
+   * checked (no reads, no type inspection).
    */
   bind("files:existingPaths", (_ctx, paths: unknown): string[] => {
     if (!Array.isArray(paths)) return [];
@@ -265,16 +264,10 @@ export function registerFileHandlers(bind: Binder): void {
     for (const value of paths.slice(0, MAX_EXISTENCE_QUERY)) {
       if (typeof value !== "string" || seen.has(value)) continue;
       seen.add(value);
-      if (
-        value.length === 0 ||
-        value.length > MAX_PATH_TEXT_LENGTH ||
-        value.includes("\0") ||
-        !isAbsolute(value)
-      ) {
-        continue;
-      }
+      const target = resolveMessagePath(value);
+      if (target === null) continue;
       try {
-        if (existsSync(value)) existing.push(value);
+        if (existsSync(target)) existing.push(value);
       } catch {
         // Unreadable path: treated as missing.
       }
@@ -283,27 +276,21 @@ export function registerFileHandlers(bind: Binder): void {
   });
 
   /**
-   * Classify one absolute path that a message rendered as a path link (see
+   * Classify one path that a message rendered as a path link (see
    * `shared/path-links.ts`): does it exist, is it a folder, and which reader or
    * image viewer can show it. Read-only — no bytes are read.
    */
   bind("files:pathTarget", (_ctx, path: unknown): PathTargetInfo => {
-    const target = typeof path === "string" ? path : "";
+    const label = typeof path === "string" ? path : "";
     const empty: PathTargetInfo = {
       status: "missing",
-      name: displayNameForPath(target),
+      name: displayNameForPath(label),
       size: null,
       readerKind: null,
       image: false,
     };
-    if (
-      target.length === 0 ||
-      target.length > MAX_PATH_TEXT_LENGTH ||
-      target.includes("\0") ||
-      !isAbsolute(target)
-    ) {
-      return empty;
-    }
+    const target = resolveMessagePath(path);
+    if (target === null) return empty;
     let stats: Stats;
     try {
       stats = statSync(target);
@@ -329,8 +316,8 @@ export function registerFileHandlers(bind: Binder): void {
    * parent folder instead — the path may come from message content.
    */
   bind("files:openFolderPath", async (_ctx, path: unknown) => {
-    const target = assertString(path, "folder path");
-    if (!isAbsolute(target)) {
+    const target = resolveMessagePath(assertString(path, "folder path"));
+    if (target === null) {
       throw new Error("The folder path must be absolute.");
     }
     let stats: Stats;
@@ -355,8 +342,8 @@ export function registerFileHandlers(bind: Binder): void {
    * `showItemInFolder` only selects the item — it never runs the file.
    */
   bind("files:revealPath", (_ctx, path: unknown) => {
-    const target = assertString(path, "path");
-    if (!isAbsolute(target)) {
+    const target = resolveMessagePath(assertString(path, "path"));
+    if (target === null) {
       throw new Error("The path must be absolute.");
     }
     if (!existsSync(target)) {

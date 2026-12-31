@@ -1,9 +1,11 @@
 import { isPreviewableImagePath } from "@shared/image-attachments";
 import { parseImbFilePath } from "@shared/imb-file";
+import { isTildePosixPathText } from "@shared/path-links";
 import { net, protocol } from "electron";
 import { statSync } from "fs";
 import { isAbsolute } from "path";
 import { pathToFileURL } from "url";
+import { resolveMessagePath } from "./message-paths";
 
 /** Scheme served by {@link registerImbFileHandler}. */
 const SCHEME = "imb-file";
@@ -40,8 +42,8 @@ export function registerImbFileScheme(): void {
  */
 export function registerImbFileHandler(): void {
   protocol.handle(SCHEME, (request) => {
-    const path = parseImbFilePath(request.url);
-    if (!path || !isAbsolute(path)) {
+    const path = resolveMessagePath(parseImbFilePath(request.url));
+    if (path === null) {
       return new Response(null, { status: 400 });
     }
     // Reject disallowed extensions before touching the filesystem, so a
@@ -78,7 +80,9 @@ export function registerRemoteImbFileHandler(
 ): void {
   protocol.handle(SCHEME, async (request) => {
     const path = parseImbFilePath(request.url);
-    if (!path || !isAbsolute(path)) {
+    // The backend owns a `~/…` path (it expands it against its own home), so the
+    // client only checks the shape here.
+    if (path === null || (!isAbsolute(path) && !isTildePosixPathText(path))) {
       return new Response(null, { status: 400 });
     }
     // Same extension gate as the local handler: a non-image path is never even

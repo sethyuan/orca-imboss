@@ -193,9 +193,9 @@ const api = {
         path,
       ) as Promise<AttachmentDocumentResult>,
     /**
-     * Read an absolute path from a message path link as a reader document. Same
-     * channel and trust model as `readDraftDocument`: main gates the extension,
-     * caps the size and rejects non-regular files.
+     * Read a message path link's path (`/…`, `C:\…` or `~/…`) as a reader
+     * document. Same channel and trust model as `readDraftDocument`: main
+     * gates the extension, caps the size and rejects non-regular files.
      */
     readPathDocument: (path: string) =>
       ipcRenderer.invoke(
@@ -203,18 +203,18 @@ const api = {
         path,
       ) as Promise<AttachmentDocumentResult>,
     /**
-     * Which of a batch of candidate absolute paths from message text exist on
-     * disk. Path links are only rendered for paths in the answer.
+     * Which of a batch of candidate paths from message text (`~/…` included)
+     * exist on disk. Path links are only rendered for paths in the answer.
      */
     existingPaths: (paths: string[]) =>
       ipcRenderer.invoke("files:existingPaths", paths) as Promise<string[]>,
     /**
-     * Classify one absolute path that a message rendered as a link: existing
-     * folder / file (with its reader kind or image flag) or missing.
+     * Classify one path that a message rendered as a link: existing folder /
+     * file (with its reader kind or image flag) or missing.
      */
     pathTarget: (path: string) =>
       ipcRenderer.invoke("files:pathTarget", path) as Promise<PathTargetInfo>,
-    /** Open a folder in the OS file manager (existing absolute directory only). */
+    /** Open a folder in the OS file manager (existing directory only). */
     openFolderPath: (path: string) =>
       ipcRenderer.invoke("files:openFolderPath", path) as Promise<void>,
     /** Reveal a file in its folder (OS file manager). */

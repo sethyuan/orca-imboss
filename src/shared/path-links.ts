@@ -1,14 +1,15 @@
 import type { ReaderKind } from "./attachment-reader";
 
 /**
- * Absolute file-system paths written in message text, and what one of them
- * resolves to.
+ * File-system paths written in message text, and what one of them resolves to.
  *
  * Pure string logic shared by the renderer (splitting a text node into text +
  * path links) and the main process (`files:pathTarget`, which classifies a path
- * the renderer asks to open). Only **absolute** paths are recognised — POSIX
- * (`/Users/x/a.md`) and Windows drive (`C:\Users\x\a.md`) — relative fragments
- * like `data/x.csv` or `frames/` have no knowable base and stay plain text.
+ * the renderer asks to open). Recognised: POSIX absolute (`/Users/x/a.md`),
+ * Windows drive (`C:\Users\x\a.md`) and the POSIX home form (`~/a.md`, expanded
+ * by main on the host that owns the file — never on Windows). Relative
+ * fragments like `data/x.csv`, `frames/` or `~user/x` have no knowable base and
+ * stay plain text.
  */
 
 /** Longest path string accepted from message text / IPC. */
@@ -188,6 +189,30 @@ function trimTrailing(text: string, start: number, end: number): number {
   return trimmed;
 }
 
+function isTildeStart(text: string, index: number): boolean {
+  return text[index] === "~" && text[index + 1] === "/";
+}
+
+/** `~/…` — home-relative POSIX path; needs a real first segment after `~/`. */
+function scanTildePathAt(
+  text: string,
+  start: number,
+): { path: string; end: number } | null {
+  const next = text[start + 2];
+  if (next === undefined || next === "/" || !isPosixBodyChar(next)) {
+    return null;
+  }
+  let scanEnd = start + 2;
+  while (scanEnd < text.length && isPosixBodyChar(text[scanEnd])) {
+    scanEnd += 1;
+  }
+  const end = trimTrailing(text, start, scanEnd);
+  const path = text.slice(start, end);
+  if (path.length > MAX_PATH_TEXT_LENGTH) return null;
+  if (!/^~\/[^/]+/.test(path)) return null;
+  return { path, end };
+}
+
 function scanPathAt(
   text: string,
   start: number,
@@ -220,7 +245,7 @@ function scanPathAt(
   return { path, end };
 }
 
-/** Split one text node into plain text and absolute-path segments. */
+/** Split one text node into plain text and path segments. */
 export function splitTextPaths(text: string): TextPathPart[] {
   if (typeof text !== "string" || text.length === 0) return [];
   const parts: TextPathPart[] = [];
@@ -228,8 +253,12 @@ export function splitTextPaths(text: string): TextPathPart[] {
   let index = 0;
   while (index < text.length) {
     const ch = text[index];
-    if ((ch === "/" || isDriveStart(text, index)) && isBoundary(text, index)) {
-      const match = scanPathAt(text, index);
+    if (
+      (ch === "/" || isDriveStart(text, index) || isTildeStart(text, index)) &&
+      isBoundary(text, index)
+    ) {
+      const match =
+        ch === "~" ? scanTildePathAt(text, index) : scanPathAt(text, index);
       if (match !== null) {
         if (index > plainStart) {
           parts.push({
@@ -260,6 +289,32 @@ export function isAbsolutePosixPathText(value: string): boolean {
   return true;
 }
 
+/**
+ * True when `value` is one whole `~/…` home-relative path. Only the bare `~/`
+ * form: no `~user/…`, no lone `~`, no `~//…`.
+ */
+export function isTildePosixPathText(value: string): boolean {
+  if (typeof value !== "string") return false;
+  if (value.length < 3 || value.length > MAX_PATH_TEXT_LENGTH) return false;
+  if (value[0] !== "~" || value[1] !== "/" || value[2] === "/") return false;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false;
+  return true;
+}
+
+/**
+ * Expand a `~/…` path against the home directory of the host that owns it.
+ * Returns `null` when `value` is not a `~/…` path or `homeDir` is not an
+ * absolute POSIX directory, so callers keep the path unresolved.
+ */
+export function expandHomePath(value: string, homeDir: string): string | null {
+  if (!isTildePosixPathText(value)) return null;
+  if (typeof homeDir !== "string" || !homeDir.startsWith("/")) return null;
+  let home = homeDir;
+  if (home.length > 1) home = home.replace(/\/+$/, "");
+  if (home === "/") home = "";
+  return home + value.slice(1);
+}
+
 /** True when `value` is one whole absolute Windows drive path. */
 export function isAbsoluteWindowsPathText(value: string): boolean {
   if (typeof value !== "string") return false;
@@ -270,15 +325,19 @@ export function isAbsoluteWindowsPathText(value: string): boolean {
 }
 
 /**
- * The path of an inline code span, when the **whole** span is one absolute
- * path. Unlike running text a code span is an exact token, so spaces inside it
- * are allowed (`/Users/x/My Doc/report.md`).
+ * The path of an inline code span, when the **whole** span is one path
+ * (`/…`, `C:\…` or `~/…`). Unlike running text a code span is an exact token,
+ * so spaces inside it are allowed (`/Users/x/My Doc/report.md`).
  */
 export function pathInCodeSpan(text: string): string | null {
   if (typeof text !== "string") return null;
   const trimmed = text.trim();
   if (trimmed.length === 0) return null;
-  if (isAbsolutePosixPathText(trimmed) || isAbsoluteWindowsPathText(trimmed)) {
+  if (
+    isAbsolutePosixPathText(trimmed) ||
+    isAbsoluteWindowsPathText(trimmed) ||
+    isTildePosixPathText(trimmed)
+  ) {
     return trimmed;
   }
   return null;

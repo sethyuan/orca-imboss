@@ -1,6 +1,6 @@
 /**
- * Renderer-side cache of "does this absolute path exist on disk?" for message
- * path links.
+ * Renderer-side cache of "does this path exist on disk?" for message path
+ * links (main resolves `~/…` against the host that owns the file).
  *
  * A path in rendered text only becomes a link once main confirms it exists
  * (`files:existingPaths`), so nothing that is not a real file/folder gets link

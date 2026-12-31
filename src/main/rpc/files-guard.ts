@@ -3,6 +3,7 @@ import { isPreviewableImagePath } from "@shared/image-attachments";
 import { statSync } from "fs";
 import { isAbsolute, relative, resolve, sep } from "path";
 import { getDataRoot } from "../data-dir";
+import { resolveMessagePath } from "../message-paths";
 
 /**
  * File-transfer policy for the remote transport.
@@ -111,10 +112,11 @@ export function checkDownloadable(path: string): DownloadDenial | null {
   if (typeof path !== "string" || path.length === 0) {
     return { code: "invalid", message: "A file path is required." };
   }
-  if (!isAbsolute(path)) {
+  const target = resolveMessagePath(path);
+  if (target === null) {
     return { code: "invalid", message: "The file path must be absolute." };
   }
-  const resolved = resolve(path);
+  const resolved = resolve(target);
   if (!insideDataRoot(resolved) && !isPreviewableImagePath(resolved)) {
     return {
       code: "forbidden",

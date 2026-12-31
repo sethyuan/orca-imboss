@@ -2,7 +2,7 @@ import { pathInCodeSpan, splitTextPaths } from "@shared/path-links";
 import { hasMathClass } from "./mention";
 
 /**
- * Absolute file-system paths in Markdown content become `<imb-pathlink>`
+ * File-system paths in Markdown content become `<imb-pathlink>`
  * elements the Markdown component maps to a button that opens the path (reader /
  * image viewer / folder / reveal — see `renderer/path-link.ts`).
  *
@@ -11,9 +11,9 @@ import { hasMathClass } from "./mention";
  *   subtrees are never touched;
  * - a fenced / indented code block is left alone (it is `pre > code`);
  * - an **inline** `code` span is rewritten only when its whole content is one
- *   absolute path (spaces allowed there — the span is an exact token);
- * - what counts as an absolute path is the shared rule set in
- *   `src/shared/path-links.ts` (POSIX `/...` and Windows `C:\...`).
+ *   path (spaces allowed there — the span is an exact token);
+ * - what counts as a path is the shared rule set in `src/shared/path-links.ts`
+ *   (POSIX `/...`, Windows `C:\...` and POSIX `~/...`).
  */
 
 /** Custom hast tag emitted for a path; mapped to a component in `Markdown`. */
