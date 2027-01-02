@@ -175,10 +175,15 @@ export async function upsertProvider(input: ProviderUpsert): Promise<void> {
     )
       ? requestedApi
       : "openai-completions";
+    // Fields the form does not manage (headers, compat, per-model cost, ...)
+    // are hand-edited in `models.json`; keep them on save instead of resetting
+    // the provider to the form's defaults.
+    const existing = models.providers[id];
     models.providers[id] = {
+      ...existing,
       baseUrl: validateBaseUrl(input.baseUrl),
       api: apiType,
-      models: toModelSpecs(validateModels(input.models)),
+      models: toModelSpecs(validateModels(input.models), existing?.models),
     };
   }
 
@@ -437,18 +442,35 @@ function validateBaseUrl(url: string | undefined): string {
   }
 }
 
-function toModelSpecs(models: ModelInputSpec[]): ModelSpec[] {
-  // Cost/context numbers keep their generic defaults; only `input` is user
-  // owned today. `name` mirrors the id (the form has no display-name field).
-  return models.map(({ id, input }) => ({
-    id,
-    name: id,
-    reasoning: false,
-    input: [...input],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: 8192,
-  }));
+function toModelSpecs(
+  models: ModelInputSpec[],
+  previous: ModelSpec[] | undefined,
+): ModelSpec[] {
+  const byId = new Map<string, ModelSpec>();
+  for (const model of previous ?? []) {
+    if (typeof model?.id === "string") byId.set(model.id, model);
+  }
+  // Only `input` is owned by the form. An existing entry keeps every field the
+  // form does not manage (hand-edited name, cost, contextWindow, compat, ...),
+  // while a new one starts from the generic defaults.
+  return models.map(({ id, input }) => {
+    const base: ModelSpec = byId.get(id) ?? {
+      id,
+      name: id,
+      reasoning: false,
+      input: [],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000,
+      maxTokens: 8192,
+    };
+    return {
+      ...base,
+      id,
+      input: [...input],
+      name:
+        typeof base.name === "string" && base.name.length > 0 ? base.name : id,
+    };
+  });
 }
 
 /**

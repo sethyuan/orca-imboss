@@ -92,6 +92,7 @@ import {
 import { toMcpServerEntries } from "../../src/main/agent/mcp";
 import { ensureMcpToolStats } from "../../src/main/agent/mcp-probe";
 import { getModelRuntime } from "../../src/main/agent/model-runtime";
+import { upsertProvider } from "../../src/main/agent/providers";
 import { loadPiSdk } from "../../src/main/agent/pi-sdk";
 import {
   flushMcpToolStats,
@@ -1749,6 +1750,9 @@ async function main(): Promise<void> {
     // Auto-accumulated skills: the `a-` prefix predicate, the enable/disable
     // setting and the role-specific prompt block it gates.
     runAutoSkillChecks();
+    // Saving a custom provider from the form must keep the hand-edited
+    // `models.json` fields the form does not manage (provider and model level).
+    await runProviderUpsertChecks();
     // `imb_send_message.notify`: quoted ids from weaker models normalize to
     // integers while the lossy coercions stay rejected.
     runNotifyNormalizationChecks();
@@ -2791,6 +2795,135 @@ function runAutoSkillChecks(): void {
     );
   } finally {
     getDB().prepare("DELETE FROM settings WHERE key = ?").run(key);
+  }
+}
+
+/**
+ * Saving a custom provider from the form must not reset the fields the form
+ * does not manage: provider-level name/headers/compat and per-model hand-edited
+ * name/cost/contextWindow/limits/compat (and anything else) survive the save,
+ * while a new model still starts from the generic defaults.
+ */
+async function runProviderUpsertChecks(): Promise<void> {
+  const savedRoot = process.env["IMBOSS_DATA_ROOT"] ?? "";
+  const root = mkdtempSync(join(tmpdir(), "imboss-provider-upsert-"));
+  process.env["IMBOSS_DATA_ROOT"] = root;
+  try {
+    const modelsPath = join(root, "agent", "models.json");
+    mkdirSync(dirname(modelsPath), { recursive: true });
+    const handEdited = {
+      providers: {
+        "custom-x": {
+          name: "Hand-set name",
+          baseUrl: "http://127.0.0.1:1234/v1",
+          api: "openai-completions",
+          headers: { "X-Custom": "1" },
+          compat: { supportsReasoningEffort: true },
+          models: [
+            {
+              id: "m1",
+              name: "First (hand)",
+              reasoning: true,
+              thinkingLevelMap: { minimal: null },
+              input: ["text"],
+              cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1.5 },
+              contextWindow: 200_000,
+              maxTokens: 16_000,
+              compat: { thinkingFormat: "qwen" },
+            },
+            {
+              id: "m2",
+              input: ["text"],
+              contextWindow: 64_000,
+              maxTokens: 4096,
+            },
+          ],
+        },
+      },
+    };
+    writeFileSync(modelsPath, JSON.stringify(handEdited, null, 2), "utf8");
+
+    await upsertProvider({
+      id: "custom-x",
+      kind: "custom",
+      baseUrl: "http://127.0.0.1:1234/v1",
+      apiType: "openai-completions",
+      apiKey: "sk-harness",
+      models: [
+        { id: "m1", input: ["text", "image"] },
+        { id: "m2", input: ["text"] },
+        { id: "new-model", input: ["image"] },
+      ],
+    });
+
+    interface StoredModel {
+      id: string;
+      name?: string;
+      reasoning?: boolean;
+      thinkingLevelMap?: Record<string, string | null>;
+      input?: string[];
+      cost?: Record<string, number>;
+      contextWindow?: number;
+      maxTokens?: number;
+      compat?: Record<string, unknown>;
+    }
+    const stored = JSON.parse(readFileSync(modelsPath, "utf8")) as {
+      providers: Record<
+        string,
+        {
+          name?: string;
+          headers?: Record<string, string>;
+          compat?: Record<string, unknown>;
+          models: StoredModel[];
+        }
+      >;
+    };
+    const provider = stored.providers["custom-x"];
+    const first = provider.models.find((m) => m.id === "m1");
+    const second = provider.models.find((m) => m.id === "m2");
+    const fresh = provider.models.find((m) => m.id === "new-model");
+
+    check(
+      "saving a provider keeps hand-edited provider fields",
+      provider.name === "Hand-set name" &&
+        provider.headers?.["X-Custom"] === "1" &&
+        provider.compat?.["supportsReasoningEffort"] === true,
+    );
+    check(
+      "the form still owns the model's input types",
+      JSON.stringify(first?.input) === JSON.stringify(["text", "image"]),
+    );
+    check(
+      "hand-edited per-model fields survive the save",
+      first?.name === "First (hand)" &&
+        first?.reasoning === true &&
+        JSON.stringify(first?.thinkingLevelMap) ===
+          JSON.stringify({ minimal: null }) &&
+        first?.cost?.["input"] === 1 &&
+        first?.contextWindow === 200_000 &&
+        first?.maxTokens === 16_000 &&
+        first?.compat?.["thinkingFormat"] === "qwen",
+    );
+    check(
+      "a hand-edited entry without a name falls back to its id",
+      second?.name === "m2" &&
+        second?.contextWindow === 64_000 &&
+        second?.maxTokens === 4096 &&
+        JSON.stringify(second?.input) === JSON.stringify(["text"]),
+    );
+    check(
+      "a new model starts from the generic defaults",
+      fresh?.name === "new-model" &&
+        fresh?.reasoning === false &&
+        fresh?.contextWindow === 128_000 &&
+        fresh?.maxTokens === 8192 &&
+        fresh?.cost?.["input"] === 0 &&
+        JSON.stringify(fresh?.input) === JSON.stringify(["image"]),
+    );
+  } finally {
+    if (savedRoot) process.env["IMBOSS_DATA_ROOT"] = savedRoot;
+    else delete process.env["IMBOSS_DATA_ROOT"];
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
