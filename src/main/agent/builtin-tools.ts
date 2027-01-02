@@ -670,6 +670,7 @@ function setEmployeesTool(): AnyPiTool {
           thinkingLevel: Type.Optional(
             Type.Union([
               Type.Literal("off"),
+              Type.Literal("minimal"),
               Type.Literal("low"),
               Type.Literal("medium"),
               Type.Literal("high"),
@@ -702,7 +703,14 @@ function setEmployeesTool(): AnyPiTool {
           skills?: string[];
           modelId?: string | null;
           thinkingLevel?:
-            "off" | "low" | "medium" | "high" | "xhigh" | "max" | null;
+            | "off"
+            | "minimal"
+            | "low"
+            | "medium"
+            | "high"
+            | "xhigh"
+            | "max"
+            | null;
           voice?: string | null;
         }[];
       };

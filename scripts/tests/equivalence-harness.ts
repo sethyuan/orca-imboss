@@ -92,8 +92,15 @@ import {
 } from "../../src/main/agent/codemode-auto";
 import { toMcpServerEntries } from "../../src/main/agent/mcp";
 import { ensureMcpToolStats } from "../../src/main/agent/mcp-probe";
-import { getModelRuntime } from "../../src/main/agent/model-runtime";
-import { upsertProvider } from "../../src/main/agent/providers";
+import {
+  getModelRuntime,
+  supportedThinkingLevels,
+} from "../../src/main/agent/model-runtime";
+import {
+  upgradeCustomThinkingLevelMaps,
+  upsertProvider,
+} from "../../src/main/agent/providers";
+import { customThinkingLevelMap } from "../../src/shared/constants/thinking";
 import { loadPiSdk } from "../../src/main/agent/pi-sdk";
 import {
   flushMcpToolStats,
@@ -2824,12 +2831,43 @@ function runAutoSkillChecks(): void {
 }
 
 /**
- * Saving a custom provider from the form must not reset the fields the form
- * does not manage: provider-level name/headers/compat and per-model hand-edited
- * name/cost/contextWindow/limits/compat (and anything else) survive the save,
- * while a new model still starts from the generic defaults.
+ * Custom-provider thinking levels and the upsert preservation rules together:
+ * saving a provider from the form keeps every field the form does not manage
+ * (provider-level name/headers/compat, per-model name/cost/contextWindow/limits/
+ * compat/hand-written thinking map), writes `reasoning` and — when the model
+ * supports thinking — offers every thinking level (off..max).
  */
 async function runProviderUpsertChecks(): Promise<void> {
+  const allLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  check(
+    "a non-reasoning model offers only off",
+    JSON.stringify(supportedThinkingLevels({ reasoning: false })) ===
+      JSON.stringify(["off"]),
+  );
+  check(
+    "a reasoning model without a map offers off..high",
+    JSON.stringify(supportedThinkingLevels({ reasoning: true })) ===
+      JSON.stringify(["off", "minimal", "low", "medium", "high"]),
+  );
+  check(
+    "the custom openai map exposes every thinking level",
+    JSON.stringify(
+      supportedThinkingLevels({
+        reasoning: true,
+        thinkingLevelMap: customThinkingLevelMap("openai-completions"),
+      }),
+    ) === JSON.stringify(allLevels),
+  );
+  check(
+    "the custom google map also exposes every thinking level",
+    JSON.stringify(
+      supportedThinkingLevels({
+        reasoning: true,
+        thinkingLevelMap: customThinkingLevelMap("google-generative-ai"),
+      }),
+    ) === JSON.stringify(allLevels),
+  );
+
   const savedRoot = process.env["IMBOSS_DATA_ROOT"] ?? "";
   const root = mkdtempSync(join(tmpdir(), "imboss-provider-upsert-"));
   process.env["IMBOSS_DATA_ROOT"] = root;
@@ -2862,7 +2900,18 @@ async function runProviderUpsertChecks(): Promise<void> {
               contextWindow: 64_000,
               maxTokens: 4096,
             },
+            {
+              id: "m3",
+              reasoning: true,
+              thinkingLevelMap: { minimal: null, off: "none" },
+              input: ["text"],
+            },
+            { id: "m4", reasoning: true, input: ["text"] },
           ],
+        },
+        "google-x": {
+          baseUrl: "http://127.0.0.1:5678",
+          api: "google-generative-ai",
         },
       },
     };
@@ -2875,9 +2924,12 @@ async function runProviderUpsertChecks(): Promise<void> {
       apiType: "openai-completions",
       apiKey: "sk-harness",
       models: [
-        { id: "m1", input: ["text", "image"] },
+        { id: "m1", input: ["text", "image"], reasoning: true },
         { id: "m2", input: ["text"] },
-        { id: "new-model", input: ["image"] },
+        { id: "m3", input: ["text"], reasoning: true },
+        { id: "m4", input: ["text"], reasoning: true },
+        { id: "new-model", input: ["image"], reasoning: true },
+        { id: "new-plain", input: ["text"] },
       ],
     });
 
@@ -2892,21 +2944,35 @@ async function runProviderUpsertChecks(): Promise<void> {
       maxTokens?: number;
       compat?: Record<string, unknown>;
     }
-    const stored = JSON.parse(readFileSync(modelsPath, "utf8")) as {
-      providers: Record<
-        string,
-        {
-          name?: string;
-          headers?: Record<string, string>;
-          compat?: Record<string, unknown>;
-          models: StoredModel[];
+    const readStored = (): Record<
+      string,
+      {
+        name?: string;
+        headers?: Record<string, string>;
+        compat?: Record<string, unknown>;
+        models: StoredModel[];
+      }
+    > =>
+      (
+        JSON.parse(readFileSync(modelsPath, "utf8")) as {
+          providers: Record<
+            string,
+            {
+              name?: string;
+              headers?: Record<string, string>;
+              compat?: Record<string, unknown>;
+              models: StoredModel[];
+            }
+          >;
         }
-      >;
-    };
-    const provider = stored.providers["custom-x"];
+      ).providers;
+    const provider = readStored()["custom-x"];
     const first = provider.models.find((m) => m.id === "m1");
     const second = provider.models.find((m) => m.id === "m2");
+    const legacy = provider.models.find((m) => m.id === "m3");
+    const noMap = provider.models.find((m) => m.id === "m4");
     const fresh = provider.models.find((m) => m.id === "new-model");
+    const plain = provider.models.find((m) => m.id === "new-plain");
 
     check(
       "saving a provider keeps hand-edited provider fields",
@@ -2919,7 +2985,7 @@ async function runProviderUpsertChecks(): Promise<void> {
       JSON.stringify(first?.input) === JSON.stringify(["text", "image"]),
     );
     check(
-      "hand-edited per-model fields survive the save",
+      "hand-edited per-model fields survive the save (incl. a hand-written thinking map)",
       first?.name === "First (hand)" &&
         first?.reasoning === true &&
         JSON.stringify(first?.thinkingLevelMap) ===
@@ -2930,20 +2996,184 @@ async function runProviderUpsertChecks(): Promise<void> {
         first?.compat?.["thinkingFormat"] === "qwen",
     );
     check(
+      "an app-generated legacy map is upgraded on save",
+      legacy?.reasoning === true &&
+        JSON.stringify(legacy?.thinkingLevelMap) ===
+          JSON.stringify({ off: "none", xhigh: "xhigh", max: "max" }),
+    );
+    check(
+      "a reasoning model saved without a map gets the full map",
+      noMap?.reasoning === true &&
+        JSON.stringify(noMap?.thinkingLevelMap) ===
+          JSON.stringify({ off: "none", xhigh: "xhigh", max: "max" }),
+    );
+    check(
       "a hand-edited entry without a name falls back to its id",
       second?.name === "m2" &&
         second?.contextWindow === 64_000 &&
         second?.maxTokens === 4096 &&
+        second?.reasoning === false &&
+        second?.thinkingLevelMap === undefined &&
         JSON.stringify(second?.input) === JSON.stringify(["text"]),
     );
     check(
-      "a new model starts from the generic defaults",
+      "a new reasoning model gets reasoning:true and the full thinking map",
       fresh?.name === "new-model" &&
-        fresh?.reasoning === false &&
+        fresh?.reasoning === true &&
+        JSON.stringify(fresh?.thinkingLevelMap) ===
+          JSON.stringify({ off: "none", xhigh: "xhigh", max: "max" }) &&
         fresh?.contextWindow === 128_000 &&
         fresh?.maxTokens === 8192 &&
         fresh?.cost?.["input"] === 0 &&
         JSON.stringify(fresh?.input) === JSON.stringify(["image"]),
+    );
+    check(
+      "a new plain model keeps the generic defaults with no thinking map",
+      plain?.name === "new-plain" &&
+        plain?.reasoning === false &&
+        plain?.thinkingLevelMap === undefined &&
+        plain?.contextWindow === 128_000 &&
+        plain?.maxTokens === 8192,
+    );
+
+    await upsertProvider({
+      id: "google-x",
+      kind: "custom",
+      baseUrl: "http://127.0.0.1:5678",
+      apiType: "google-generative-ai",
+      apiKey: "sk-harness",
+      models: [{ id: "g1", input: ["text"], reasoning: true }],
+    });
+    const googleModel = readStored()["google-x"].models.find(
+      (m) => m.id === "g1",
+    );
+    check(
+      "a google custom model maps Max to Google's highest level (xhigh)",
+      googleModel?.reasoning === true &&
+        JSON.stringify(googleModel?.thinkingLevelMap) ===
+          JSON.stringify({ off: "none", xhigh: "xhigh", max: "xhigh" }),
+    );
+
+    await upsertProvider({
+      id: "google-x",
+      kind: "custom",
+      baseUrl: "http://127.0.0.1:5678",
+      apiType: "openai-completions",
+      apiKey: "sk-harness",
+      models: [{ id: "g1", input: ["text"], reasoning: true }],
+    });
+    const switchedModel = readStored()["google-x"].models.find(
+      (m) => m.id === "g1",
+    );
+    check(
+      "an app-generated thinking map follows the provider API type",
+      JSON.stringify(switchedModel?.thinkingLevelMap) ===
+        JSON.stringify({ off: "none", xhigh: "xhigh", max: "max" }),
+    );
+
+    // Stored models saved by older builds/edits may carry the legacy map, no
+    // map at all, or a hand-written map. The startup upgrade fills the full
+    // map for the first two and leaves the rest untouched.
+    writeFileSync(
+      modelsPath,
+      JSON.stringify(
+        {
+          providers: {
+            "legacy-x": {
+              baseUrl: "http://127.0.0.1:1234/v1",
+              api: "openai-completions",
+              models: [
+                {
+                  id: "legacy",
+                  reasoning: true,
+                  thinkingLevelMap: { minimal: null, off: "none" },
+                },
+                { id: "no-map", reasoning: true },
+                {
+                  id: "off",
+                  reasoning: false,
+                  thinkingLevelMap: { minimal: null, off: "none" },
+                },
+                {
+                  id: "hand",
+                  reasoning: true,
+                  thinkingLevelMap: { minimal: null },
+                },
+                {
+                  id: "current",
+                  reasoning: true,
+                  thinkingLevelMap: {
+                    off: "none",
+                    xhigh: "xhigh",
+                    max: "max",
+                  },
+                },
+              ],
+            },
+            "legacy-google": {
+              baseUrl: "http://127.0.0.1:5678",
+              api: "google-generative-ai",
+              models: [
+                {
+                  id: "legacy",
+                  reasoning: true,
+                  thinkingLevelMap: { minimal: null, off: "none" },
+                },
+                { id: "no-map", reasoning: true },
+              ],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    await upgradeCustomThinkingLevelMaps();
+    const upgradedRaw = readFileSync(modelsPath, "utf8");
+    const upgraded = (
+      JSON.parse(upgradedRaw) as {
+        providers: Record<
+          string,
+          { models: Array<{ id: string; thinkingLevelMap?: unknown }> }
+        >;
+      }
+    ).providers;
+    const upgradedModel = (providerId: string, modelId: string) =>
+      upgraded[providerId]?.models.find((m) => m.id === modelId)
+        ?.thinkingLevelMap;
+    const openaiMap = { off: "none", xhigh: "xhigh", max: "max" };
+    const googleMap = { off: "none", xhigh: "xhigh", max: "xhigh" };
+    check(
+      "startup upgrade fills the full map for a missing thinking map",
+      JSON.stringify(upgradedModel("legacy-x", "no-map")) ===
+        JSON.stringify(openaiMap),
+    );
+    check(
+      "startup upgrade rewrites a legacy map to the full openai map",
+      JSON.stringify(upgradedModel("legacy-x", "legacy")) ===
+        JSON.stringify(openaiMap),
+    );
+    check(
+      "startup upgrade leaves non-reasoning, hand-written and current maps alone",
+      JSON.stringify(upgradedModel("legacy-x", "off")) ===
+        JSON.stringify({ minimal: null, off: "none" }) &&
+        JSON.stringify(upgradedModel("legacy-x", "hand")) ===
+          JSON.stringify({ minimal: null }) &&
+        JSON.stringify(upgradedModel("legacy-x", "current")) ===
+          JSON.stringify(openaiMap),
+    );
+    check(
+      "startup upgrade uses the google map for a google provider",
+      JSON.stringify(upgradedModel("legacy-google", "legacy")) ===
+        JSON.stringify(googleMap) &&
+        JSON.stringify(upgradedModel("legacy-google", "no-map")) ===
+          JSON.stringify(googleMap),
+    );
+    await upgradeCustomThinkingLevelMaps();
+    check(
+      "the startup upgrade is idempotent",
+      readFileSync(modelsPath, "utf8") === upgradedRaw,
     );
   } finally {
     if (savedRoot) process.env["IMBOSS_DATA_ROOT"] = savedRoot;

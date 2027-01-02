@@ -5,13 +5,16 @@ import type { ThinkingLevel } from "@shared/constants/thinking";
 export type ProviderApiType = (typeof PROVIDER_API_TYPES)[number];
 
 /**
- * One custom model as edited in the provider form: its id plus the input
- * (modality) capabilities it declares. `input` is restricted to Pi's schema
- * values (see `MODEL_INPUT_TYPES`), never free text.
+ * One custom model as edited in the provider form: its id, the input
+ * (modality) capabilities it declares, and whether it supports thinking.
+ * `input` is restricted to Pi's schema values (see `MODEL_INPUT_TYPES`),
+ * never free text.
  */
 export interface ModelInputSpec {
   id: string;
   input: ModelInputType[];
+  /** Whether the model supports thinking (offers thinking levels). */
+  reasoning?: boolean;
 }
 
 /** Safe-to-render provider description (API keys are never included raw). */
@@ -104,6 +107,7 @@ export interface ModelSpec {
   id: string;
   name: string;
   reasoning: boolean;
+  thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>>;
   input: ModelInputType[];
   cost: {
     input: number;

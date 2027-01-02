@@ -8,6 +8,7 @@ import type { ModelOption } from "@shared/types";
 import { getAuthPath, getModelsPath, getModelsStorePath } from "../data-dir";
 import { getSetting } from "../db/settings";
 import { loadPiSdk } from "./pi-sdk";
+import { upgradeCustomThinkingLevelMaps } from "./providers";
 
 type PiModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
 
@@ -31,6 +32,7 @@ export function getModelRuntime(): Promise<ModelRuntime> {
   if (!runtimePromise) {
     runtimePromise = (async (): Promise<ModelRuntime> => {
       const pi = await loadPiSdk();
+      await upgradeCustomThinkingLevelMaps();
       return await pi.ModelRuntime.create({
         authPath: getAuthPath(),
         modelsPath: getModelsPath(),

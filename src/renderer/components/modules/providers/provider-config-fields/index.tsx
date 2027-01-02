@@ -19,6 +19,7 @@ import { Input } from "../../../input";
 import { MultiSelect, type MultiSelectOption } from "../../../multi-select";
 import { Select } from "../../../select";
 import { Textarea } from "../../../textarea";
+import { Toggle } from "../../../toggle";
 import "./index.css";
 
 /**
@@ -90,6 +91,7 @@ export function providerConfigToForm(provider: {
     models: provider.models.map((model) => ({
       id: model.id,
       input: normalizeModelInputs(model.input),
+      reasoning: model.reasoning === true,
     })),
   };
 }
@@ -128,7 +130,11 @@ function addModelIds(
     const id = raw.trim();
     if (!id || known.has(id)) continue;
     known.add(id);
-    next.push({ id, input: [...DEFAULT_MODEL_INPUT_TYPES] });
+    next.push({
+      id,
+      input: [...DEFAULT_MODEL_INPUT_TYPES],
+      reasoning: false,
+    });
   }
   return next;
 }
@@ -165,7 +171,7 @@ export function resolveProviderModels(
         error: t("Each model needs at least one input type."),
       };
     }
-    models.push({ id, input });
+    models.push({ id, input, reasoning: model.reasoning === true });
   }
   if (models.length === 0) {
     return { models, error: t("At least one model ID is required.") };
@@ -224,7 +230,7 @@ export function ProviderConfigFields({
       ...value,
       models: [
         ...value.models,
-        { id: "", input: [...DEFAULT_MODEL_INPUT_TYPES] },
+        { id: "", input: [...DEFAULT_MODEL_INPUT_TYPES], reasoning: false },
       ],
     });
   };
@@ -292,7 +298,9 @@ export function ProviderConfigFields({
       </Field>
       <Field
         label={t("Models")}
-        hint={t("Each model declares the input types it accepts.")}
+        hint={t(
+          "Each model declares the input types it accepts. Turn on Thinking if the model supports thinking: requests then carry thinking parameters, and an endpoint that rejects them may error — turn the switch off to stop.",
+        )}
       >
         <div className="imb-model-rows">
           {value.models.map((model, index) => (
@@ -315,6 +323,14 @@ export function ProviderConfigFields({
                   updateModel(index, { input: orderModelInputs(input) })
                 }
               />
+              <span className="imb-model-row-thinking">
+                <Toggle
+                  checked={model.reasoning === true}
+                  label={t("Supports thinking")}
+                  onChange={(reasoning) => updateModel(index, { reasoning })}
+                />
+                <span>{t("Thinking")}</span>
+              </span>
               <IconButton
                 label={t("Remove model")}
                 size={16}

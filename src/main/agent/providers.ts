@@ -6,10 +6,15 @@ import {
   MODEL_INPUT_TYPES,
   PROVIDER_API_TYPES,
 } from "@shared/constants/providers";
+import {
+  customThinkingLevelMap,
+  isDefaultCustomThinkingLevelMap,
+  sameThinkingLevelMap,
+} from "@shared/constants/thinking";
 import type {
   AuthFile,
-  ModelsFile,
   ModelInputSpec,
+  ModelsFile,
   ModelSpec,
   PageQuery,
   PageResult,
@@ -183,12 +188,58 @@ export async function upsertProvider(input: ProviderUpsert): Promise<void> {
       ...existing,
       baseUrl: validateBaseUrl(input.baseUrl),
       api: apiType,
-      models: toModelSpecs(validateModels(input.models), existing?.models),
+      models: toModelSpecs(
+        validateModels(input.models),
+        existing?.models,
+        apiType,
+      ),
     };
   }
 
   await writeJson(getAuthPath(), auth);
   await writeJson(getModelsPath(), models);
+}
+
+/**
+ * Make every thinking-enabled custom model carry the full-level
+ * `thinkingLevelMap`: an older build's map (which hid `minimal` and named
+ * neither `xhigh` nor `max`) or a missing map both leave the SDK on its default
+ * `off..high` set. Runs before the model runtime is created, since the SDK
+ * reads `models.json` there — a stored model without the map would otherwise
+ * keep missing levels until the provider is saved again. A hand-written map
+ * stays untouched; no-op on a clean file and never throws (a failed upgrade
+ * must not block startup).
+ */
+export async function upgradeCustomThinkingLevelMaps(): Promise<void> {
+  try {
+    const models = (await readJson<ModelsFile>(getModelsPath())) as ModelsFile;
+    let changed = false;
+    for (const provider of Object.values(models.providers ?? {})) {
+      if (!Array.isArray(provider?.models)) continue;
+      const apiType: ProviderApiType = (
+        PROVIDER_API_TYPES as readonly string[]
+      ).includes(provider.api ?? "")
+        ? (provider.api as ProviderApiType)
+        : "openai-completions";
+      const current = customThinkingLevelMap(apiType);
+      for (const model of provider.models) {
+        if (model?.reasoning !== true) continue;
+        const map = model.thinkingLevelMap;
+        const appGenerated =
+          map === undefined || isDefaultCustomThinkingLevelMap(map);
+        if (!appGenerated) continue;
+        if (map !== undefined && sameThinkingLevelMap(map, current)) continue;
+        model.thinkingLevelMap = { ...current };
+        changed = true;
+      }
+    }
+    if (changed) await writeJson(getModelsPath(), models);
+  } catch (error) {
+    console.warn(
+      "[providers] thinking level map upgrade failed:",
+      error instanceof Error ? error.message : error,
+    );
+  }
 }
 
 /**
@@ -375,6 +426,7 @@ function validateModels(models: unknown): ModelInputSpec[] {
         (raw as { input?: unknown } | null)?.input,
         id,
       ),
+      reasoning: (raw as { reasoning?: unknown } | null)?.reasoning === true,
     });
   }
   return specs;
@@ -445,15 +497,17 @@ function validateBaseUrl(url: string | undefined): string {
 function toModelSpecs(
   models: ModelInputSpec[],
   previous: ModelSpec[] | undefined,
+  apiType: ProviderApiType,
 ): ModelSpec[] {
   const byId = new Map<string, ModelSpec>();
   for (const model of previous ?? []) {
     if (typeof model?.id === "string") byId.set(model.id, model);
   }
-  // Only `input` is owned by the form. An existing entry keeps every field the
-  // form does not manage (hand-edited name, cost, contextWindow, compat, ...),
-  // while a new one starts from the generic defaults.
-  return models.map(({ id, input }) => {
+  // Only `input` and `reasoning` are owned by the form. An existing entry keeps
+  // every field the form does not manage (hand-edited name, cost, compat, ...),
+  // while a new one starts from the generic defaults. A hand-written
+  // `thinkingLevelMap` stays; an app-generated one follows the API type.
+  return models.map(({ id, input, reasoning }) => {
     const base: ModelSpec = byId.get(id) ?? {
       id,
       name: id,
@@ -463,13 +517,23 @@ function toModelSpecs(
       contextWindow: 128_000,
       maxTokens: 8192,
     };
-    return {
+    const supportsThinking = reasoning === true;
+    const spec: ModelSpec = {
       ...base,
       id,
       input: [...input],
+      reasoning: supportsThinking,
       name:
         typeof base.name === "string" && base.name.length > 0 ? base.name : id,
     };
+    if (
+      supportsThinking &&
+      (spec.thinkingLevelMap === undefined ||
+        isDefaultCustomThinkingLevelMap(spec.thinkingLevelMap))
+    ) {
+      spec.thinkingLevelMap = customThinkingLevelMap(apiType);
+    }
+    return spec;
   });
 }
 
@@ -494,6 +558,7 @@ function toInfoModels(models: ModelSpec[] | undefined): ModelInputSpec[] {
     infos.push({
       id,
       input: declared.length > 0 ? declared : [...DEFAULT_MODEL_INPUT_TYPES],
+      reasoning: model.reasoning === true,
     });
   }
   return infos;

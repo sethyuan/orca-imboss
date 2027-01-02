@@ -30,6 +30,16 @@
   flex: 0 0 150px;
 }
 
+.imb-model-row-thinking {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--imb-muted);
+  font-size: var(--imb-fs-small);
+  white-space: nowrap;
+}
+
 .imb-model-row .imb-model-row-input .imb-ms-trigger {
   min-height: var(--imb-control-h-large);
   font-size: var(--imb-fs-small);
