@@ -1,4 +1,5 @@
 import { isAttachmentOnlyBlurb } from "@shared/attachment-blurb";
+import { isBlankText } from "@shared/blank";
 import { TTS_SPEAK_TEXT_MAX_CHARS } from "@shared/constants/tts";
 import { t } from "@shared/l10n";
 import { speechTextForMessage } from "@shared/tts-text";
@@ -330,6 +331,9 @@ function SessionEntry({
         />
       );
     case "text":
+      // A model may emit a whitespace-only text block (e.g. "\n\n" between its
+      // thinking and a tool call); it carries no words, so it is no row at all.
+      if (isBlankText(entry.text)) return null;
       return (
         <div
           className="imb-session-text"
@@ -369,6 +373,7 @@ function SessionEntry({
         />
       );
     case "compaction":
+      if (isBlankText(entry.summary)) return null;
       return (
         <CompactionBlock
           messageId={entry.id}
@@ -442,7 +447,7 @@ function SessionUserRow({
   // only the generated `Attached: …` blurb counts as attachment-only: the line is a
   // duplicate of the chips above it (and English baked into the transcript).
   const blurbOnly = isAttachmentOnlyBlurb(entry.text, attachments);
-  const body = blurbOnly ? "" : entry.text;
+  const body = blurbOnly || isBlankText(entry.text) ? "" : entry.text;
   const mediaOnly = isMediaOnlyAttachments(attachments, body.length);
 
   return (
@@ -574,7 +579,7 @@ function PendingSendRow({
             onOpenConversation={onOpenConversation}
           />
         )}
-        {item.text.length > 0 && (
+        {!isBlankText(item.text) && (
           <div className="imb-session-user-text">
             <Markdown content={item.text} resolveMention={resolveMention} />
           </div>
@@ -721,9 +726,12 @@ function LiveBlockView({
   resolveMention: (id: number) => string | null;
   isThinkingOpen: (key: string, fallback: boolean) => boolean;
   onToggleThinking: (key: string, next: boolean) => void;
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   switch (block.kind) {
     case "text":
+      // `text_start` opens a live block before any delta arrives, so a block
+      // whose text is still blank must not draw an empty bubble.
+      if (isBlankText(block.text)) return null;
       return (
         <div className="imb-session-text">
           <Markdown content={block.text} resolveMention={resolveMention} />
@@ -796,7 +804,9 @@ function ThinkingBlock({
         <IconChevronDown className="imb-icon imb-sm" />
         <span>{streaming ? t("Thinking…") : t("Thinking")}</span>
       </button>
-      {open && <div className="imb-session-thinking-body">{text}</div>}
+      {open && !isBlankText(text) && (
+        <div className="imb-session-thinking-body">{text}</div>
+      )}
     </div>
   );
 }

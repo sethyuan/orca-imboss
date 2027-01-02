@@ -1,3 +1,4 @@
+import { isBlankText } from "./blank";
 import type {
   ChatPreview,
   ImageGenStatus,
@@ -179,11 +180,14 @@ function extract(source: ChatPreviewSource): Extraction {
   const commentCount =
     Array.isArray(comments) && comments.length > 0 ? comments.length : undefined;
   const extracted = extractByKind(kind, content, source);
+  const text = extracted.text ?? "";
   return {
     ...base,
     ...(commentCount !== undefined ? { commentCount } : {}),
     ...extracted,
-    text: extracted.text ?? "",
+    // A whitespace-only body describes nothing: the teaser must not turn into a
+    // blank row in the chat list.
+    text: isBlankText(text) ? "" : text,
     fragments: bounded(extracted.fragments ?? []),
   };
 }

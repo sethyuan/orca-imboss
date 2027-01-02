@@ -1,4 +1,5 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { isBlankText } from "@shared/blank";
 import type {
   AgentSessionLiveBlock,
   AgentSessionLiveBlockEntry,
@@ -150,7 +151,7 @@ function projectEntries(
   for (const entry of entries) {
     const createdAt = parseEntryCreatedAt(entry.timestamp);
     if (entry.type === "compaction") {
-      if (entry.summary.length > 0) {
+      if (!isBlankText(entry.summary)) {
         out.push({ kind: "compaction", id: entry.id, summary: entry.summary });
       }
       continue;
@@ -209,9 +210,10 @@ function projectEntries(
         // survive: the prompt text itself is their storage.
         const { text, comments } = splitCommentPrompt(withoutHint);
         // A file-only send has no words at all: it is still a turn, and dropping
-        // it here would make the boss's message disappear from the view.
+        // it here would make the boss's message disappear from the view. A prompt
+        // with only whitespace as its words is not a turn at all.
         if (
-          text.length === 0 &&
+          isBlankText(text) &&
           attachments.length === 0 &&
           comments.length === 0
         )
@@ -268,7 +270,7 @@ function projectAssistant(
   toolIndex: Map<string, number>,
 ): void {
   if (typeof content === "string") {
-    if (content.length > 0) {
+    if (!isBlankText(content)) {
       out.push({
         kind: "text",
         id: entryId,
@@ -307,7 +309,7 @@ export function projectLiveAssistant(
 ): AgentSessionLiveBlock[] {
   const blocks: AgentSessionLiveBlock[] = [];
   if (typeof content === "string") {
-    if (content.length > 0) {
+    if (!isBlankText(content)) {
       blocks.push({
         index: 0,
         block: { kind: "text", id: "live", text: content },
@@ -342,7 +344,9 @@ function isToolCallPending(
 
 /**
  * Project one assistant content block, or `null` when the app deliberately does
- * not expose it (images, unknown types, empty text/thinking).
+ * not expose it (images, unknown types, blank text). A blank thinking block is
+ * kept: the transcript still draws its collapsible header (the renderer hides
+ * the blank body).
  *
  * `index` is the block's position in the assistant message's content array; it
  * is only used to build stable ids.
@@ -362,7 +366,7 @@ function projectAssistantBlock(
     name?: unknown;
     arguments?: unknown;
   };
-  if (b.type === "text" && typeof b.text === "string" && b.text.length > 0) {
+  if (b.type === "text" && typeof b.text === "string" && !isBlankText(b.text)) {
     return {
       kind: "text",
       id: `${entryId}:t${index}`,

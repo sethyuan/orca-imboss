@@ -1,3 +1,4 @@
+import { isBlankText } from "@shared/blank";
 import { t } from "@shared/l10n";
 import type { Message } from "@shared/types";
 import { appStore } from "../../../../app-store";
@@ -23,12 +24,16 @@ export interface ChatCardProps {
  * opens the group conversation as a Nav entry. A missing/invalid link renders
  * a disabled placeholder instead of navigation. Summary resolution (shared
  * cache, delete invalidation) lives in `useChatSummary`.
+ *
+ * A blank `content` is not a broken link — there is no message to show at all,
+ * so the row is hidden instead of showing the unavailable placeholder.
  */
 export function ChatCard({
   message,
   onAvatarClick,
   timeLabel,
-}: ChatCardProps): React.JSX.Element {
+}: ChatCardProps): React.JSX.Element | null {
+  if (isBlankText(message.content)) return null;
   const chatId = parseChatId(message.content);
   const summary = useChatSummary(chatId);
 

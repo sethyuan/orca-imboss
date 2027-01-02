@@ -1,4 +1,5 @@
 import { isAttachmentOnlyBlurb } from "@shared/attachment-blurb";
+import { isBlankText } from "@shared/blank";
 import type { MessageAttachment, MessageComment } from "@shared/types";
 import { cls } from "reactutils";
 import type { SpeakTarget } from "../../../../tts-player";
@@ -60,6 +61,9 @@ export interface MessageBubbleProps {
  * The generic message row: avatar + bubble, with the attachment block above the
  * body. Attachment rendering itself lives in `../message-attachments` so the
  * structured cards (`AskCard`, `AnswerCard`) show the very same thing.
+ *
+ * Returns `null` when the row has nothing to show at all: a blank body with no
+ * attachments and no comments (a model's whitespace-only message).
  */
 export function MessageBubble({
   self,
@@ -74,7 +78,7 @@ export function MessageBubble({
   timeLabel,
   copyText,
   speak,
-}: MessageBubbleProps): React.JSX.Element {
+}: MessageBubbleProps): React.JSX.Element | null {
   const attachmentView = useMessageAttachments({
     messageId,
     attachments,
@@ -82,9 +86,18 @@ export function MessageBubble({
   // A send that carried only files stores the generated `Attached: …` blurb as its
   // text. It is a duplicate of the thumbnails/chips above (and English baked into the
   // row), so it is not rendered — and the row is then treated as attachment-only.
+  // A whitespace-only body is treated the same way (an image-only row keeps its
+  // media-only chrome).
   const blurbOnly = isAttachmentOnlyBlurb(content, attachments);
-  const body = blurbOnly ? "" : content;
+  const body = blurbOnly || isBlankText(content) ? "" : content;
   const mediaOnly = isMediaOnly(attachmentView, body.length);
+  if (
+    body.length === 0 &&
+    !attachmentView.hasAttachments &&
+    (comments ?? []).length === 0
+  ) {
+    return null;
+  }
 
   return (
     <div

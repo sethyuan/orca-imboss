@@ -1,3 +1,4 @@
+import { isBlankText } from "@shared/blank";
 import { t } from "@shared/l10n";
 import type { Message } from "@shared/types";
 import { cls } from "reactutils";
@@ -78,7 +79,7 @@ export function AnswerCard({
             {a.selected !== undefined && a.selected.length > 0 && (
               <div className="imb-answer-selected">{a.selected.join(", ")}</div>
             )}
-            {a.text !== undefined && a.text.length > 0 && (
+            {a.text !== undefined && !isBlankText(a.text) && (
               <div className="imb-answer-text">{a.text}</div>
             )}
           </div>

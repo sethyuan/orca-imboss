@@ -1,4 +1,5 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { isBlankText } from "@shared/blank";
 import type {
   AgentMessageStat,
   AgentProgressKind,
@@ -99,9 +100,11 @@ function findLastAssistantMessage(
     const text = extractTextContent(message.content);
     const toolCalls = toolCallNames(message.content);
     // Skip turns that produced nothing readable: an empty/aborted assistant
-    // message must never mask the model's actual last output.
-    if (text.length === 0 && toolCalls.length === 0) continue;
-    return { text, toolCalls, at: entry.timestamp };
+    // message must never mask the model's actual last output. A whitespace-only
+    // text block counts as nothing readable too.
+    const blank = isBlankText(text);
+    if (blank && toolCalls.length === 0) continue;
+    return { text: blank ? "" : text, toolCalls, at: entry.timestamp };
   }
   return null;
 }
@@ -295,10 +298,11 @@ function toMessageStat(
   maxChars: number,
   now: number,
 ): AgentMessageStat {
-  const chars = text.length;
+  const visible = isBlankText(text) ? "" : text;
+  const chars = visible.length;
   const truncated = chars > maxChars;
   return {
-    text: truncated ? text.slice(0, maxChars) : text,
+    text: truncated ? visible.slice(0, maxChars) : visible,
     chars,
     truncated,
     toolCalls,

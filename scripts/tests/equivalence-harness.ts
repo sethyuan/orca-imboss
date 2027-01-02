@@ -21,6 +21,7 @@
  */
 
 import { isAttachmentOnlyBlurb } from "../../src/shared/attachment-blurb";
+import { isBlankText } from "../../src/shared/blank";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -1750,6 +1751,9 @@ async function main(): Promise<void> {
     // Auto-accumulated skills: the `a-` prefix predicate, the enable/disable
     // setting and the role-specific prompt block it gates.
     runAutoSkillChecks();
+    // The one blank-content predicate: whitespace-only is blank, anything with
+    // a visible character is not.
+    runBlankTextChecks();
     // Saving a custom provider from the form must keep the hand-edited
     // `models.json` fields the form does not manage (provider and model level).
     await runProviderUpsertChecks();
@@ -2690,6 +2694,27 @@ function runSystemPromptDeterminismChecks(): void {
     "the assistant's comment rule stays short",
     ASSISTANT_COMMENT_RESPONSE_PROMPT.length < 1_500,
     `${ASSISTANT_COMMENT_RESPONSE_PROMPT.length} chars`,
+  );
+}
+
+function runBlankTextChecks(): void {
+  check(
+    "isBlankText treats empty and whitespace-only strings as blank",
+    isBlankText("") &&
+      isBlankText(" ") &&
+      isBlankText("\n\n") &&
+      isBlankText("\t \r\n") &&
+      isBlankText("\u00a0") &&
+      isBlankText("\u3000") &&
+      isBlankText(undefined) &&
+      isBlankText(null),
+  );
+  check(
+    "isBlankText keeps anything with a visible character",
+    !isBlankText("a") &&
+      !isBlankText(".") &&
+      !isBlankText(" \n a \n") &&
+      !isBlankText("0"),
   );
 }
 

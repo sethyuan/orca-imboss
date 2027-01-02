@@ -222,11 +222,14 @@ function toBubbles(rows: RoomBubbleRow[]): WorkRoomBubble[] {
   const bubbles: WorkRoomBubble[] = [];
   for (const row of rows) {
     if (bubbles.length >= MAX_ROOM_BUBBLES) break;
+    // Same rule as `toLatest`: a whitespace-only body speaks no bubble.
+    const content = bubbleLabel(row.content);
+    if (content.length === 0) continue;
     bubbles.push({
       employeeId: row.employeeId,
       messageId: row.messageId,
       kind: row.kind,
-      content: bubbleLabel(row.content),
+      content,
       at: row.at,
     });
   }
